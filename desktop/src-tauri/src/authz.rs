@@ -514,9 +514,11 @@ mod tests {
     #[test]
     fn add_user_rejects_duplicate_by_name() {
         let mut users = Vec::new();
-        add_user(&mut users, "ada", "pw1", Role::Admin).unwrap();
+        // Passwords must satisfy the strength policy so the duplicate
+        // check is what rejects the second call.
+        add_user(&mut users, "ada", "correcthorse", Role::Admin).unwrap();
         assert_eq!(
-            add_user(&mut users, "ada", "pw2", Role::Viewer).unwrap_err(),
+            add_user(&mut users, "ada", "batterytrue", Role::Viewer).unwrap_err(),
             AuthzError::AlreadyExists("ada".into())
         );
         assert_eq!(users.len(), 1);

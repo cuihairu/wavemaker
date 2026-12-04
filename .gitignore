@@ -27,6 +27,7 @@ rustc-ice-*.txt
 docs/node_modules/
 docs/.vitepress/dist/
 docs/.vitepress/cache/
+docs/.vitepress/.temp/
 
 # Desktop dashboard (WM-0601)
 desktop/web/node_modules/

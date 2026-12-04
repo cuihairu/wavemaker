@@ -83,16 +83,32 @@ fn to_tool_result(v: Result<Value, String>) -> Result<CallToolResult, ErrorData>
 
 /// Forward the status payload or a single run. `None` run id lists every
 /// run from the status payload (contract: runs are embedded there).
+/// Percent-encode a controller-issued id before using it in a REST path.
+fn encode_path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn list_runs_native(run_id: Option<String>, controller: Option<String>) -> Result<Value, String> {
     let base = forward::controller_base(controller.as_deref());
     match run_id {
         Some(id) => {
-            let body = match forward::get(&base, &format!("/api/v1/runs/{id}")) {
-                Ok(body) => body,
-                // Same wording as the CLI's 404 mapping for stop.
-                Err(e) if e.starts_with("HTTP 404") => return Err(format!("unknown run: {id}")),
-                Err(e) => return Err(e),
-            };
+            let body =
+                match forward::get(&base, &format!("/api/v1/runs/{}", encode_path_segment(&id))) {
+                    Ok(body) => body,
+                    // Same wording as the CLI's 404 mapping for stop.
+                    Err(e) if e.starts_with("HTTP 404") => {
+                        return Err(format!("unknown run: {id}"))
+                    }
+                    Err(e) => return Err(e),
+                };
             serde_json::from_str(&body).map_err(|e| format!("bad response from controller: {e}"))
         }
         None => {

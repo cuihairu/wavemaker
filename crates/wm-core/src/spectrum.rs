@@ -156,6 +156,16 @@ impl SpectrumConfig {
                     });
                 }
             }
+            if let Some(target) = conc.target {
+                if !target.is_finite() || target <= 0.0 {
+                    out.push(Violation {
+                        severity: Severity::Error,
+                        code: "E_VALUE_NOT_POSITIVE",
+                        field: "concurrency.target",
+                        message: format!("concurrency.target must be positive, got {target}"),
+                    });
+                }
+            }
             if let (Some(target), Some(max)) = (conc.target, conc.max) {
                 if target > max {
                     out.push(Violation {

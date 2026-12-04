@@ -16,11 +16,15 @@ pub enum FramingError {
     /// Length prefix arithmetic overflowed.
     #[error("length prefix overflow")]
     Overflow,
+    /// A payload exceeds the configured maximum; callers can handle this
+    /// without a panic even when the frame came from untrusted input.
+    #[error("payload of {0} bytes exceeds maximum {1}")]
+    PayloadTooLarge(usize, usize),
 }
 
 /// Turn one logical frame into bytes ready to send.
 pub trait FrameEncoder {
-    fn encode_frame(&self, payload: &[u8]) -> Vec<u8>;
+    fn encode_frame(&self, payload: &[u8]) -> Result<Vec<u8>, FramingError>;
 }
 
 /// Reassemble a byte stream into complete frames.
@@ -61,17 +65,21 @@ impl LengthPrefixed {
 const LEN_PREFIX: usize = 4;
 
 impl FrameEncoder for LengthPrefixed {
-    fn encode_frame(&self, payload: &[u8]) -> Vec<u8> {
-        assert!(
-            payload.len() <= self.max_frame_len,
-            "payload of {} bytes exceeds max frame length {}",
-            payload.len(),
-            self.max_frame_len
-        );
+    fn encode_frame(&self, payload: &[u8]) -> Result<Vec<u8>, FramingError> {
+        if payload.len() > self.max_frame_len {
+            return Err(FramingError::PayloadTooLarge(
+                payload.len(),
+                self.max_frame_len,
+            ));
+        }
+        // The wire prefix is u32; a payload that fits `max_frame_len` can
+        // still be too large for the prefix on 64-bit hosts.
+        let len = u32::try_from(payload.len())
+            .map_err(|_| FramingError::PayloadTooLarge(payload.len(), self.max_frame_len))?;
         let mut out = Vec::with_capacity(LEN_PREFIX + payload.len());
-        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(payload);
-        out
+        Ok(out)
     }
 }
 
@@ -86,11 +94,18 @@ impl FrameDecoder for LengthPrefixed {
             let len =
                 u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as u64;
             if len > self.max_frame_len as u64 {
+                // Drop the poisoned prefix: leaving it in the buffer would
+                // make every later feed fail forever and grow without bound.
+                self.buf.clear();
                 return Err(FramingError::TooLarge(len, self.max_frame_len));
             }
-            let total = (len as usize)
-                .checked_add(LEN_PREFIX)
-                .ok_or(FramingError::Overflow)?;
+            let total = match (len as usize).checked_add(LEN_PREFIX) {
+                Some(total) => total,
+                None => {
+                    self.buf.clear();
+                    return Err(FramingError::Overflow);
+                }
+            };
             if self.buf.len() < total {
                 break; // wait for the rest of the frame
             }
@@ -110,10 +125,10 @@ mod tests {
     fn encode_prepends_be_length() {
         let framing = LengthPrefixed::new(1024);
         assert_eq!(
-            framing.encode_frame(b"abc"),
+            framing.encode_frame(b"abc").unwrap(),
             vec![0, 0, 0, 3, b'a', b'b', b'c']
         );
-        assert_eq!(framing.encode_frame(b""), vec![0, 0, 0, 0]);
+        assert_eq!(framing.encode_frame(b"").unwrap(), vec![0, 0, 0, 0]);
     }
 
     #[test]
@@ -121,6 +136,19 @@ mod tests {
         let mut framing = LengthPrefixed::new(1024);
         let frames = framing.feed(&[0, 0, 0, 3, b'a', b'b', b'c']).unwrap();
         assert_eq!(frames, vec![b"abc".to_vec()]);
+    }
+
+    #[test]
+    fn oversize_frame_does_not_poison_the_decoder() {
+        let mut framing = LengthPrefixed::new(8);
+        let err = framing.feed(&[0, 0, 0, 9]).unwrap_err();
+        assert!(matches!(err, FramingError::TooLarge(9, 8)));
+        assert_eq!(framing.buffered_len(), 0);
+        // The next valid frame is decodable despite the earlier error.
+        assert_eq!(
+            framing.feed(&[0, 0, 0, 2, b'o', b'k']).unwrap(),
+            vec![b"ok".to_vec()]
+        );
     }
 
     #[test]
@@ -134,9 +162,9 @@ mod tests {
     #[test]
     fn multiple_frames_in_one_feed() {
         let mut framing = LengthPrefixed::new(1024);
-        let mut wire = framing.encode_frame(b"one");
-        wire.extend(framing.encode_frame(b"two"));
-        wire.extend(framing.encode_frame(b"three"));
+        let mut wire = framing.encode_frame(b"one").unwrap();
+        wire.extend(framing.encode_frame(b"two").unwrap());
+        wire.extend(framing.encode_frame(b"three").unwrap());
         let frames = framing.feed(&wire).unwrap();
         assert_eq!(
             frames,
@@ -147,7 +175,7 @@ mod tests {
     #[test]
     fn empty_frame_round_trips() {
         let mut framing = LengthPrefixed::new(1024);
-        let wire = framing.encode_frame(b"");
+        let wire = framing.encode_frame(b"").unwrap();
         assert_eq!(framing.feed(&wire).unwrap(), vec![Vec::<u8>::new()]);
     }
 
@@ -159,9 +187,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "exceeds max frame length")]
-    fn encode_rejects_oversize_payload() {
-        LengthPrefixed::new(4).encode_frame(&[0u8; 5]);
+    fn encode_rejects_oversize_payload_without_panicking() {
+        assert_eq!(
+            LengthPrefixed::new(4).encode_frame(&[0u8; 5]),
+            Err(FramingError::PayloadTooLarge(5, 4))
+        );
     }
 
     #[test]
@@ -175,7 +205,7 @@ mod tests {
         ];
         let mut wire = Vec::new();
         for p in &payloads {
-            wire.extend(framing.encode_frame(p));
+            wire.extend(framing.encode_frame(p).unwrap());
         }
         let mut chunks = Vec::new();
         for chunk in wire.chunks(7) {

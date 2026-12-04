@@ -72,16 +72,16 @@ pub struct WorkerRecord {
     pub state: WorkerState,
     /// Monotonic per-controller; a rejoin always gets a fresh one.
     pub generation: u64,
-    /// Seconds since the Unix epoch.
-    pub registered_at_unix_s: u64,
-    /// Seconds since the Unix epoch; `None` between registration and
+    /// Milliseconds since the Unix epoch.
+    pub registered_at_unix_ms: u64,
+    /// Milliseconds since the Unix epoch; `None` between registration and
     /// the first heartbeat.
-    pub last_heartbeat_unix_s: Option<u64>,
-    /// Seconds since the Unix epoch — when the CURRENT lease
+    pub last_heartbeat_unix_ms: Option<u64>,
+    /// Milliseconds since the Unix epoch — when the CURRENT lease
     /// invalidation happened (distributed.md §Leases policy 3: record
     /// the invalidation time). `None` while the lease is valid; set on
     /// Online→LostContact, cleared again when a beat restores Online.
-    pub lease_invalidated_at_unix_s: Option<u64>,
+    pub lease_invalidated_at_unix_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,7 +134,7 @@ pub enum RegistryError {
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -240,20 +240,20 @@ impl WorkerRegistry {
             max_generation = max_generation.max(record.generation);
             match record.state {
                 WorkerState::LostContact => {
-                    if record.lease_invalidated_at_unix_s.is_none() {
+                    if record.lease_invalidated_at_unix_ms.is_none() {
                         return Err(RegistryError::RestoreInvalidLeaseState {
                             worker: record.registration.worker_id.clone(),
                             state: record.state,
-                            invalidated_at: record.lease_invalidated_at_unix_s,
+                            invalidated_at: record.lease_invalidated_at_unix_ms,
                         });
                     }
                 }
                 WorkerState::Online | WorkerState::Deregistered => {
-                    if record.lease_invalidated_at_unix_s.is_some() {
+                    if record.lease_invalidated_at_unix_ms.is_some() {
                         return Err(RegistryError::RestoreInvalidLeaseState {
                             worker: record.registration.worker_id.clone(),
                             state: record.state,
-                            invalidated_at: record.lease_invalidated_at_unix_s,
+                            invalidated_at: record.lease_invalidated_at_unix_ms,
                         });
                     }
                 }
@@ -313,9 +313,9 @@ impl WorkerRegistry {
                 registration,
                 state: WorkerState::Online,
                 generation,
-                registered_at_unix_s: unix_now(),
-                last_heartbeat_unix_s: None,
-                lease_invalidated_at_unix_s: None,
+                registered_at_unix_ms: unix_now(),
+                last_heartbeat_unix_ms: None,
+                lease_invalidated_at_unix_ms: None,
             },
         );
         Ok(RegistrationDecision::Accepted { generation })
@@ -334,10 +334,10 @@ impl WorkerRegistry {
             Some(record)
                 if record.generation <= generation && record.state != WorkerState::Deregistered =>
             {
-                record.last_heartbeat_unix_s = Some(unix_now());
+                record.last_heartbeat_unix_ms = Some(unix_now());
                 if record.state == WorkerState::LostContact {
                     record.state = WorkerState::Online;
-                    record.lease_invalidated_at_unix_s = None;
+                    record.lease_invalidated_at_unix_ms = None;
                 }
                 true
             }
@@ -348,10 +348,10 @@ impl WorkerRegistry {
     /// Workers whose lease has expired AND are still Online — the
     /// caller moves them with `sweep_expired` (or `mark_lost`).
     /// Already-LostContact workers are not re-reported, so loops stay
-    /// idempotent. Expiry arithmetic stays entirely in unix seconds —
-    /// the same clock the stamps use.
+    /// idempotent. Expiry arithmetic stays in unix milliseconds so a
+    /// sub-second TTL is never truncated to zero.
     pub fn expired_workers(&self) -> Vec<String> {
-        let ttl_secs = self.lease_ttl().as_secs();
+        let ttl_ms = self.lease_ttl().as_millis() as u64;
         let inner = self.inner.lock().unwrap();
         let now = unix_now();
         inner
@@ -360,8 +360,8 @@ impl WorkerRegistry {
             .filter(|record| {
                 record.state == WorkerState::Online
                     && record
-                        .last_heartbeat_unix_s
-                        .map(|stamp| stamp.saturating_add(ttl_secs) <= now)
+                        .last_heartbeat_unix_ms
+                        .map(|stamp| stamp.saturating_add(ttl_ms) <= now)
                         .unwrap_or(false)
             })
             .map(|record| record.registration.worker_id.clone())
@@ -376,19 +376,19 @@ impl WorkerRegistry {
     /// (policy 2; the exit criterion "lease invalidation does not
     /// create extra disconnection spikes" is structural here). Idempotent.
     pub fn sweep_expired(&self) -> Vec<String> {
-        let ttl_secs = self.lease_ttl().as_secs();
+        let ttl_ms = self.lease_ttl().as_millis() as u64;
         let mut inner = self.inner.lock().unwrap();
         let now = unix_now();
         let mut newly_lost = Vec::new();
         for record in inner.workers.values_mut() {
             let expired = record.state == WorkerState::Online
                 && record
-                    .last_heartbeat_unix_s
-                    .map(|stamp| stamp.saturating_add(ttl_secs) <= now)
+                    .last_heartbeat_unix_ms
+                    .map(|stamp| stamp.saturating_add(ttl_ms) <= now)
                     .unwrap_or(false);
             if expired {
                 record.state = WorkerState::LostContact;
-                record.lease_invalidated_at_unix_s = Some(now);
+                record.lease_invalidated_at_unix_ms = Some(now);
                 newly_lost.push(record.registration.worker_id.clone());
             }
         }
@@ -404,7 +404,7 @@ impl WorkerRegistry {
         match inner.workers.get_mut(worker_id) {
             Some(record) if record.state == WorkerState::Online => {
                 record.state = WorkerState::LostContact;
-                record.lease_invalidated_at_unix_s = Some(unix_now());
+                record.lease_invalidated_at_unix_ms = Some(unix_now());
                 true
             }
             _ => false,
@@ -465,8 +465,8 @@ impl WorkerRegistry {
                     Some(record) => match record.state {
                         WorkerState::Online => AdmissionVerdict::Admit,
                         WorkerState::LostContact => AdmissionVerdict::Frozen {
-                            invalidated_at_unix_s: record
-                                .lease_invalidated_at_unix_s
+                            invalidated_at_unix_ms: record
+                                .lease_invalidated_at_unix_ms
                                 .expect("LostContact always carries its invalidation time"),
                         },
                         WorkerState::Deregistered => AdmissionVerdict::NotInMesh,
@@ -498,7 +498,7 @@ pub enum AdmissionVerdict {
     /// invalidation time names when the window closed. Existing
     /// sessions are untouched (policy 2), and admission reopens on a
     /// fresh beat.
-    Frozen { invalidated_at_unix_s: u64 },
+    Frozen { invalidated_at_unix_ms: u64 },
     /// The worker is not part of the mesh (deregistered or unknown) —
     /// never admit load to a worker the controller does not see.
     NotInMesh,
@@ -573,7 +573,7 @@ mod tests {
             vec!["exact_arrival".to_string()]
         );
         assert_eq!(record.state, WorkerState::Online);
-        assert_eq!(record.last_heartbeat_unix_s, None);
+        assert_eq!(record.last_heartbeat_unix_ms, None);
         // No declaration in the handshake → capacity stays unknown.
         assert!(record.registration.resource_capacity.is_none());
     }
@@ -615,7 +615,7 @@ mod tests {
         assert!(!registry.heartbeat("ghost", 1));
         let record = registry.worker("w1").expect("record");
         assert!(
-            record.last_heartbeat_unix_s.is_some(),
+            record.last_heartbeat_unix_ms.is_some(),
             "accepted beat is recorded"
         );
     }
@@ -633,7 +633,7 @@ mod tests {
         {
             let mut inner = registry.inner.lock().unwrap();
             let record = inner.workers.get_mut("w1").expect("record");
-            record.last_heartbeat_unix_s = Some(record.last_heartbeat_unix_s.unwrap() - 10_000);
+            record.last_heartbeat_unix_ms = Some(record.last_heartbeat_unix_ms.unwrap() - 10_000);
         }
         assert_eq!(registry.expired_workers(), vec!["w1".to_string()]);
         assert!(registry.mark_lost("w1"));
@@ -642,7 +642,7 @@ mod tests {
         assert!(registry
             .worker("w1")
             .expect("record")
-            .lease_invalidated_at_unix_s
+            .lease_invalidated_at_unix_ms
             .is_some());
         // Idempotent loop: no longer reported, and mark_lost on a lost
         // worker is a no-op.
@@ -653,14 +653,14 @@ mod tests {
         assert!(registry.heartbeat("w1", generation));
         let record = registry.worker("w1").expect("record");
         assert_eq!(record.state, WorkerState::Online);
-        assert_eq!(record.lease_invalidated_at_unix_s, None);
+        assert_eq!(record.lease_invalidated_at_unix_ms, None);
     }
 
     #[test]
     fn workers_without_any_heartbeat_are_never_expired_early() {
         let registry = WorkerRegistry::new(1000, 1000 * 4).expect("lease config");
         registry.register(registration("w1")).expect("accept");
-        // last_heartbeat_unix_s is None between registration and the
+        // last_heartbeat_unix_ms is None between registration and the
         // first beat; the lease loop must not expire such a worker
         // (clock-safety beats guessing).
         assert!(registry.expired_workers().is_empty());
@@ -691,9 +691,9 @@ mod tests {
         {
             let mut inner = registry.inner.lock().unwrap();
             let record = inner.workers.get_mut("w1").expect("record");
-            record.last_heartbeat_unix_s = Some(record.last_heartbeat_unix_s.unwrap() - 5);
+            record.last_heartbeat_unix_ms = Some(record.last_heartbeat_unix_ms.unwrap() - 5_000);
         }
-        // Exactly TTL seconds of silence → expired.
+        // Exactly TTL milliseconds of silence → expired.
         assert_eq!(registry.expired_workers(), vec!["w1".to_string()]);
     }
 
@@ -710,7 +710,7 @@ mod tests {
             registry.heartbeat(id, generation);
             let mut inner = registry.inner.lock().unwrap();
             let record = inner.workers.get_mut(id).expect("record");
-            record.last_heartbeat_unix_s = Some(record.last_heartbeat_unix_s.unwrap() - 60);
+            record.last_heartbeat_unix_ms = Some(record.last_heartbeat_unix_ms.unwrap() - 60_000);
         }
         let lost = registry.sweep_expired();
         assert_eq!(lost, vec!["w-a".to_string(), "w-b".to_string()]);
@@ -721,7 +721,7 @@ mod tests {
             let record = registry.worker(id).expect("record retained");
             assert_eq!(record.state, WorkerState::LostContact);
             assert!(
-                record.lease_invalidated_at_unix_s.is_some(),
+                record.lease_invalidated_at_unix_ms.is_some(),
                 "policy 3: invalidation time recorded"
             );
         }
@@ -732,7 +732,7 @@ mod tests {
         assert!(registry.heartbeat("w-a", generations["w-a"]));
         let record = registry.worker("w-a").expect("record");
         assert_eq!(record.state, WorkerState::Online);
-        assert_eq!(record.lease_invalidated_at_unix_s, None);
+        assert_eq!(record.lease_invalidated_at_unix_ms, None);
     }
 
     #[test]
@@ -806,22 +806,22 @@ mod tests {
         {
             let mut inner = registry.inner.lock().unwrap();
             let record = inner.workers.get_mut("w1").expect("record");
-            record.last_heartbeat_unix_s = Some(record.last_heartbeat_unix_s.unwrap() - 60);
+            record.last_heartbeat_unix_ms = Some(record.last_heartbeat_unix_ms.unwrap() - 60_000);
         }
         let invalidated_at = registry.sweep_expired();
         assert_eq!(invalidated_at, vec!["w1".to_string()]);
         let verdict = &registry.admission_verdicts(&["w1"])[0].1;
         let frozen_at = match verdict {
             AdmissionVerdict::Frozen {
-                invalidated_at_unix_s,
-            } => *invalidated_at_unix_s,
+                invalidated_at_unix_ms,
+            } => *invalidated_at_unix_ms,
             other => panic!("expected Frozen, got {other:?}"),
         };
         assert!(
             registry
                 .worker("w1")
                 .expect("record")
-                .lease_invalidated_at_unix_s
+                .lease_invalidated_at_unix_ms
                 .is_some(),
             "the frozen verdict is backed by the recorded invalidation time"
         );
@@ -900,7 +900,7 @@ mod tests {
         let record_b = restored.worker("w-b").expect("record");
         assert_eq!(record_b.state, WorkerState::LostContact);
         assert_eq!(record_b.generation, generation_b);
-        assert!(record_b.lease_invalidated_at_unix_s.is_some());
+        assert!(record_b.lease_invalidated_at_unix_ms.is_some());
         let record_c = restored.worker("w-c").expect("record");
         assert_eq!(record_c.state, WorkerState::Deregistered);
         assert_eq!(
@@ -937,7 +937,7 @@ mod tests {
         {
             let mut inner = registry.inner.lock().unwrap();
             let record = inner.workers.get_mut("w-a").expect("record");
-            record.last_heartbeat_unix_s = Some(record.last_heartbeat_unix_s.unwrap() - 60);
+            record.last_heartbeat_unix_ms = Some(record.last_heartbeat_unix_ms.unwrap() - 60_000);
         }
         let snapshot = registry.snapshot();
 
@@ -968,9 +968,9 @@ mod tests {
                 registration: registration("w-lost"),
                 state: WorkerState::LostContact,
                 generation: 1,
-                registered_at_unix_s: 1,
-                last_heartbeat_unix_s: Some(1),
-                lease_invalidated_at_unix_s: None,
+                registered_at_unix_ms: 1,
+                last_heartbeat_unix_ms: Some(1),
+                lease_invalidated_at_unix_ms: None,
             }],
         };
         assert!(matches!(
@@ -989,9 +989,9 @@ mod tests {
                 registration: registration("w-on"),
                 state: WorkerState::Online,
                 generation: 1,
-                registered_at_unix_s: 1,
-                last_heartbeat_unix_s: Some(1),
-                lease_invalidated_at_unix_s: Some(1),
+                registered_at_unix_ms: 1,
+                last_heartbeat_unix_ms: Some(1),
+                lease_invalidated_at_unix_ms: Some(1),
             }],
         };
         assert!(matches!(
@@ -1011,9 +1011,9 @@ mod tests {
                 registration: registration("w-a"),
                 state: WorkerState::Online,
                 generation: 3,
-                registered_at_unix_s: 1,
-                last_heartbeat_unix_s: Some(1),
-                lease_invalidated_at_unix_s: None,
+                registered_at_unix_ms: 1,
+                last_heartbeat_unix_ms: Some(1),
+                lease_invalidated_at_unix_ms: None,
             }],
         };
         assert!(matches!(
@@ -1027,9 +1027,9 @@ mod tests {
                 registration: registration("  "),
                 state: WorkerState::Online,
                 generation: 1,
-                registered_at_unix_s: 1,
-                last_heartbeat_unix_s: None,
-                lease_invalidated_at_unix_s: None,
+                registered_at_unix_ms: 1,
+                last_heartbeat_unix_ms: None,
+                lease_invalidated_at_unix_ms: None,
             }],
         };
         assert!(matches!(
@@ -1043,9 +1043,9 @@ mod tests {
                 registration: registration("w-a"),
                 state: WorkerState::Online,
                 generation: 0,
-                registered_at_unix_s: 1,
-                last_heartbeat_unix_s: None,
-                lease_invalidated_at_unix_s: None,
+                registered_at_unix_ms: 1,
+                last_heartbeat_unix_ms: None,
+                lease_invalidated_at_unix_ms: None,
             }],
         };
         assert!(matches!(

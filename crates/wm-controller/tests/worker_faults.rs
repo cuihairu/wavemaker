@@ -85,13 +85,13 @@ fn silence_after_leases_the_worker_into_lost_contact_and_freezes_admission() {
     // LostContact, invalidation time recorded, admission frozen.
     let record = registry.worker("w1").expect("record retained");
     assert_eq!(record.state, WorkerState::LostContact);
-    assert!(record.lease_invalidated_at_unix_s.is_some());
+    assert!(record.lease_invalidated_at_unix_ms.is_some());
     assert_eq!(
         registry.admission_verdicts(&["w1"]),
         vec![(
             "w1".to_string(),
             AdmissionVerdict::Frozen {
-                invalidated_at_unix_s: record.lease_invalidated_at_unix_s.unwrap(),
+                invalidated_at_unix_ms: record.lease_invalidated_at_unix_ms.unwrap(),
             }
         )],
         "policy 1: new load is frozen while the worker is gone"
@@ -134,7 +134,7 @@ fn stale_generation_beats_never_overwrite_new_state() {
     let record = registry.worker("w1").expect("record");
     assert_eq!(record.state, WorkerState::Online);
     assert_eq!(record.generation, granted);
-    assert!(record.lease_invalidated_at_unix_s.is_none());
+    assert!(record.lease_invalidated_at_unix_ms.is_none());
 }
 
 #[test]

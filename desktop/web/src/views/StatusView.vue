@@ -90,7 +90,7 @@ onMounted(async () => {
               <td><span class="unwired">{{ t('common.notWired') }}</span></td>
               <td>{{ t('common.secondsAgo', { n: worker.seconds_since_heartbeat }) }}</td>
               <td><span class="unwired">{{ t('common.notWired') }}</span></td>
-              <td>{{ worker.capabilities.join(', ') }}</td>
+              <td>{{ (worker.capabilities || []).join(', ') }}</td>
               <td>{{ worker.generation }}</td>
             </tr>
           </tbody>

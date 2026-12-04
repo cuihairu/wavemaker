@@ -29,7 +29,7 @@ use crate::assertions::{
 use crate::provider::{decode_http_response, parse_url, HttpResponse, ProviderError};
 
 /// HTTP seam for the assertion boundary (unit-testable without sockets).
-pub trait AssertionHttpTransport {
+pub trait AssertionHttpTransport: Send + Sync {
     fn post(&self, url: &str, body: &str) -> Result<HttpResponse, ProviderError>;
 }
 
@@ -77,11 +77,25 @@ impl AssertionHttpTransport for TcpPostTransport {
             .write_all(request.as_bytes())
             .map_err(|err| ProviderError::Unreachable(format!("write: {err}")))?;
 
-        // Connection: close makes EOF the end of the exchange.
+        // Connection: close makes EOF the end of the exchange. Bound the
+        // read so a provider that streams forever cannot exhaust memory.
+        const MAX_RESPONSE: usize = 8 * 1024 * 1024;
         let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|err| ProviderError::Unreachable(format!("read: {err}")))?;
+        let mut chunk = [0u8; 8 * 1024];
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|err| ProviderError::Unreachable(format!("read: {err}")))?;
+            if n == 0 {
+                break;
+            }
+            if raw.len() + n > MAX_RESPONSE {
+                return Err(ProviderError::BadResponse(
+                    "provider response exceeds 8 MiB".to_string(),
+                ));
+            }
+            raw.extend_from_slice(&chunk[..n]);
+        }
         decode_http_response(&raw)
     }
 }
@@ -102,10 +116,11 @@ fn failure_reason(error: &ProviderError) -> String {
 fn body_excerpt(body: &[u8]) -> String {
     const MAX: usize = 512;
     let text = String::from_utf8_lossy(body);
-    if text.len() <= MAX {
+    if text.chars().count() <= MAX {
         text.into_owned()
     } else {
-        format!("{}…(truncated)", &text[..MAX])
+        let excerpt: String = text.chars().take(MAX).collect();
+        format!("{excerpt}…(truncated)")
     }
 }
 
@@ -131,7 +146,9 @@ impl HttpAssertionProvider {
     pub fn new(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: endpoint.into(),
-            transport: Box::new(TcpPostTransport { timeout: None }),
+            transport: Box::new(TcpPostTransport {
+                timeout: Some(Duration::from_secs(5)),
+            }),
             clock: Box::new(String::new),
         }
     }
@@ -351,14 +368,14 @@ mod tests {
     /// Captures the request body so the wire shape is asserted
     /// single-threaded.
     struct RecordingTransport {
-        seen: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         status: u16,
         body: String,
     }
 
     impl AssertionHttpTransport for RecordingTransport {
         fn post(&self, _url: &str, body: &str) -> Result<HttpResponse, ProviderError> {
-            self.seen.borrow_mut().push(body.to_string());
+            self.seen.lock().unwrap().push(body.to_string());
             Ok(HttpResponse {
                 status: self.status,
                 body: self.body.clone().into_bytes(),
@@ -379,9 +396,9 @@ mod tests {
 
     #[test]
     fn request_wire_shape_carries_name_params_and_context() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let transport = RecordingTransport {
-            seen: std::rc::Rc::clone(&seen),
+            seen: std::sync::Arc::clone(&seen),
             status: 200,
             body: pass_json("dupes"),
         };
@@ -391,7 +408,7 @@ mod tests {
         );
         let _ = provider.execute("dupes", &params(), &context());
         drop(provider);
-        let seen = seen.borrow();
+        let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         let body: serde_json::Value = serde_json::from_str(&seen[0]).expect("body is json");
         assert_eq!(body["name"], "dupes");

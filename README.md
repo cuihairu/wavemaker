@@ -24,7 +24,7 @@ The complete technical design and implementation plan is published at **https://
 
 ## Status
 
-Wavemaker is in the active-build stage. Every Phase 0–6 task tracked in [`todo.md`](todo.md) is checked off — semantics, protocol and control plane, the KBEngine Bridge, the native Rust runtime, observability, the assertion provider, the distributed/recovery plane, and the Tauri desktop dashboard (`desktop/`). The phased roadmap in the documentation is the plan snapshot; `todo.md` is the source of truth for status.
+Wavemaker is in the active-build stage. Nearly every Phase 0–6 task tracked in [`todo.md`](todo.md) is checked off (the desktop visual acceptance item WM-UI-001 remains open) — semantics, protocol and control plane, the KBEngine Bridge, the native Rust runtime, observability, the assertion provider, the distributed/recovery plane, and the Tauri desktop dashboard (`desktop/`). The phased roadmap in the documentation is the plan snapshot; `todo.md` is the source of truth for status.
 
 An MCP server (`crates/wm-mcp`, stdio via the official rmcp SDK) exposes `list_runs`, `query_status`, `validate_spectrum`, `load_timeline`, `run_scenario`, `run_test_plan` and `get_test_report` to AI agents; see [crates/wm-mcp/README.md](crates/wm-mcp/README.md).
 
@@ -49,7 +49,7 @@ the stub backend and writes a `wm-runs/<plan>-<timestamp>/report.md` for
 each. A single plan, instant (sleeps compressed, simulated durations full):
 
 ```bash
-wm test run examples/plans/smoke.toml --time-scale 0
+./target/debug/wm test run examples/plans/smoke.toml --time-scale 0
 ```
 
 The plan language, assertion semantics, the controller backend, and the

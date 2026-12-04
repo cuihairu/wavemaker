@@ -41,10 +41,11 @@ pub struct Transition {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("illegal actor transition {from:?} -> {to:?}")]
-pub struct ActorStateError {
-    pub from: ActorState,
-    pub to: ActorState,
+pub enum ActorStateError {
+    #[error("illegal actor transition {from:?} -> {to:?}")]
+    Illegal { from: ActorState, to: ActorState },
+    #[error("non-monotonic actor time: {at_ns} < {last_ns}")]
+    NonMonotonicTime { at_ns: u64, last_ns: u64 },
 }
 
 /// Validated, fully audited state machine for one actor.
@@ -72,9 +73,8 @@ impl ActorMachine {
 
     /// Apply a transition, rejecting illegal ones without mutating anything.
     ///
-    /// # Panics
-    /// Panics if `at_ns` is earlier than the previous transition's timestamp:
-    /// transitions must be monotonic in clock time.
+    /// Returns `NonMonotonicTime` when `at_ns` moves backwards: callers
+    /// can recover from clock skew instead of crashing the process.
     pub fn transition(
         &mut self,
         to: ActorState,
@@ -83,11 +83,12 @@ impl ActorMachine {
     ) -> Result<(), ActorStateError> {
         if Self::is_legal(self.state, to) {
             if let Some(last) = self.history.last() {
-                assert!(
-                    at_ns >= last.at_ns,
-                    "actor transitions must be monotonic in time: {at_ns} < {}",
-                    last.at_ns
-                );
+                if at_ns < last.at_ns {
+                    return Err(ActorStateError::NonMonotonicTime {
+                        at_ns,
+                        last_ns: last.at_ns,
+                    });
+                }
             }
             let from = self.state;
             self.state = to;
@@ -99,7 +100,7 @@ impl ActorMachine {
             });
             Ok(())
         } else {
-            Err(ActorStateError {
+            Err(ActorStateError::Illegal {
                 from: self.state,
                 to,
             })
@@ -119,7 +120,13 @@ impl ActorMachine {
         }
         match from {
             ActorState::Idle => matches!(to, ActorState::Scheduled | ActorState::Failed),
-            ActorState::Scheduled | ActorState::Running | ActorState::Waiting => {
+            // A scheduled actor must run before it can wait: `Scheduled -> Waiting`
+            // would skip the behavior's first execution and silently strand it.
+            ActorState::Scheduled => matches!(
+                to,
+                ActorState::Running | ActorState::Closed | ActorState::Failed
+            ),
+            ActorState::Running | ActorState::Waiting => {
                 matches!(
                     to,
                     ActorState::Running
@@ -142,6 +149,24 @@ impl Default for ActorMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_cannot_wait_before_running() {
+        let mut actor = ActorMachine::new();
+        actor
+            .transition(ActorState::Scheduled, 1, "arrival")
+            .unwrap();
+        assert!(actor
+            .transition(ActorState::Waiting, 2, "wait before first run")
+            .is_err());
+        assert_eq!(actor.state(), ActorState::Scheduled);
+        actor
+            .transition(ActorState::Running, 3, "first run")
+            .unwrap();
+        actor
+            .transition(ActorState::Waiting, 4, "think timer")
+            .unwrap();
+    }
 
     #[test]
     fn happy_path_records_timestamps_and_reasons() {
@@ -191,16 +216,19 @@ mod tests {
     fn waiting_running_loop_is_legal() {
         let mut actor = ActorMachine::new();
         actor.transition(ActorState::Scheduled, 0, "s").unwrap();
+        actor
+            .transition(ActorState::Running, 1, "first run")
+            .unwrap();
         for i in 0..5u64 {
             actor
-                .transition(ActorState::Waiting, i * 10, "wait")
+                .transition(ActorState::Waiting, 10 + i * 10, "wait")
                 .unwrap();
             actor
-                .transition(ActorState::Running, i * 10 + 5, "resume")
+                .transition(ActorState::Running, 15 + i * 10, "resume")
                 .unwrap();
         }
         assert_eq!(actor.state(), ActorState::Running);
-        assert_eq!(actor.history().len(), 11);
+        assert_eq!(actor.history().len(), 12);
     }
 
     #[test]
@@ -286,14 +314,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "monotonic")]
-    fn backwards_timestamps_are_refused() {
+    fn backwards_timestamps_are_refused_without_panicking() {
         let mut actor = ActorMachine::new();
         actor
             .transition(ActorState::Scheduled, 100, "arrival")
             .unwrap();
-        actor
+        let err = actor
             .transition(ActorState::Running, 50, "time travel")
-            .unwrap();
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ActorStateError::NonMonotonicTime {
+                at_ns: 50,
+                last_ns: 100
+            }
+        ));
+        // State is unchanged after the refused transition.
+        assert_eq!(actor.history().len(), 1);
     }
 }

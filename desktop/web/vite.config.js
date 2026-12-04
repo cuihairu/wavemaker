@@ -14,7 +14,7 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:7600',
     },
   },
-  envPrefix: ['VITE_', 'TAURI_ENV_'],
+  envPrefix: ['VITE_'],
   test: {
     environment: 'jsdom',
     globals: true,

@@ -13,14 +13,17 @@
 //! source of truth and tests exhaust it. A missing role never defaults
 //! to allowed: `gate` denies anything not explicitly permitted.
 //!
-//! Passwords are stored as salted SHA-256 hashes in `users.json`
+//! Passwords are stored as Argon2id PHC hashes in `users.json`
 //! (`docs/security.md`: credentials are never written to logs; only the
-//! hash is persisted). The salt uses OS-provided randomness plus
-//! process/time entropy — adequate for a local trust boundary, not a
-//! remote credential store.
+//! hash is persisted). Older builds wrote salted SHA-256 hashes; those
+//! still verify once and are transparently upgraded on successful login.
+//! Salt bytes come from the OS RNG. This is a local trust boundary, not
+//! a remote credential store.
 
 use std::path::Path;
 
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use password_hash::SaltString;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -178,6 +181,32 @@ pub enum AuthzError {
     UnknownUser(String),
     /// Password did not match.
     BadPassword,
+    /// Username empty, overlong or contains control characters.
+    InvalidUsername,
+    /// Password too short or contains control characters.
+    WeakPassword,
+    /// The last admin cannot be demoted or deleted.
+    LastAdmin,
+    /// Changing your own role to a non-admin role is refused.
+    SelfDemotion,
+}
+
+impl AuthzError {
+    /// Stable machine-readable code for the webview. Internal details
+    /// (paths, OS errors, Rust enum payloads) stay in server logs.
+    pub fn code(&self) -> &'static str {
+        match self {
+            AuthzError::UsersFile(_) => "USERS_FILE_ERROR",
+            AuthzError::Corrupt => "USERS_FILE_CORRUPT",
+            AuthzError::AlreadyExists(_) => "USER_EXISTS",
+            AuthzError::UnknownUser(_) => "INVALID_CREDENTIALS",
+            AuthzError::BadPassword => "INVALID_CREDENTIALS",
+            AuthzError::InvalidUsername => "INVALID_USERNAME",
+            AuthzError::WeakPassword => "WEAK_PASSWORD",
+            AuthzError::LastAdmin => "LAST_ADMIN",
+            AuthzError::SelfDemotion => "SELF_DEMOTION",
+        }
+    }
 }
 
 /// One stored user record. Only the password HASH is persisted
@@ -187,62 +216,79 @@ pub enum AuthzError {
 pub struct UserRecord {
     pub username: String,
     pub role: Role,
-    /// Salted SHA-256 hex digest of the password.
+    /// Argon2id PHC hash of the password. Older files may contain a
+    /// salted SHA-256 hex digest; those are upgraded on successful login.
     pub password_hash: String,
-    /// Salt (hex) the hash was computed with.
+    /// Base64 salt encoded in the PHC string (kept for compatibility
+    /// with older files and for human-readable record inspection).
     pub salt: String,
 }
 
 impl UserRecord {
-    /// Hash a password with a fresh salt and store it under a username.
-    /// Plaintext is never persisted.
+    /// Hash a password with Argon2id and an OS-random salt. Plaintext is
+    /// never persisted. ~19 MiB / 2 passes / 1 lane: interactive login
+    /// stays fast while offline guessing becomes expensive.
     pub fn register(username: &str, password: &str, role: Role) -> Self {
         let salt = random_salt();
-        let hash = hash_password(password, &salt);
         UserRecord {
             username: username.to_string(),
             role,
-            password_hash: hash,
+            password_hash: hash_password(password, salt.as_str()),
             salt,
         }
     }
 
-    /// Verify a password against the stored hash (constant-time-ish
-    /// comparison over hex strings).
+    /// Verify against Argon2id, falling back to the legacy SHA-256 chain
+    /// so existing installations are not locked out by an upgrade.
     pub fn verify(&self, password: &str) -> bool {
-        let hash = hash_password(password, &self.salt);
-        constant_time_eq(&hash, &self.password_hash)
+        if let Ok(parsed) = PasswordHash::new(&self.password_hash) {
+            return Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok();
+        }
+        constant_time_eq(&legacy_hash(password, &self.salt), &self.password_hash)
+    }
+
+    /// True when this record still uses the legacy SHA-256 hash and
+    /// should be rehashed after a successful login.
+    pub fn needs_upgrade(&self) -> bool {
+        PasswordHash::new(&self.password_hash).is_err()
+    }
+
+    /// Replace the legacy hash with an Argon2id one, preserving identity.
+    pub fn upgrade_password(&mut self, password: &str) {
+        self.salt = random_salt();
+        self.password_hash = hash_password(password, &self.salt);
     }
 }
 
-const ITERATIONS: u32 = 4_096;
+const LEGACY_ITERATIONS: u32 = 4_096;
 
 fn hash_password(password: &str, salt: &str) -> String {
+    let salt = SaltString::from_b64(salt)
+        .or_else(|_| SaltString::encode_b64(salt.as_bytes()))
+        .expect("valid salt");
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("Argon2id hashing must succeed")
+        .to_string()
+}
+
+fn legacy_hash(password: &str, salt: &str) -> String {
     let mut state = Sha256::new();
     state.update(salt.as_bytes());
     state.update(password.as_bytes());
     let mut digest = state.finalize_reset();
-    for _ in 1..ITERATIONS {
+    for _ in 1..LEGACY_ITERATIONS {
         digest = Sha256::digest(digest);
     }
     hex::encode(digest)
 }
 
 fn random_salt() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    // OS-provided randomness (RandomState is seeded from the OS RNG)
-    // mixed with time and process entropy: enough for a local trust
-    // boundary's per-user salt, not a network credential store.
-    let a = std::collections::hash_map::RandomState::new().build_hasher().finish();
-    let b = std::collections::hash_map::RandomState::new().build_hasher().finish();
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let mix = a ^ b.rotate_left(21) ^ t.rotate_right(13) ^ ((pid as u64) << 17);
-    format!("{a:016x}{b:016x}{mix:016x}")
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("OS RNG must be available");
+    SaltString::encode_b64(&bytes)
+        .expect("16 random bytes encode to a valid salt")
+        .to_string()
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -272,20 +318,56 @@ pub fn load_users(path: &Path) -> Result<Vec<UserRecord>, AuthzError> {
 /// Persist `users.json` atomically (temp file + rename), so a crash mid
 /// write cannot leave a torn user file.
 pub fn save_users(path: &Path, users: &[UserRecord]) -> Result<(), AuthzError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let text = serde_json::to_string_pretty(users).map_err(|e| AuthzError::UsersFile(e.to_string()))?;
-    let tmp = path.with_extension("json.tmp");
+    // Unique temp name: concurrent saves cannot tear each other's file,
+    // and a pre-existing symlink at a fixed name cannot be followed.
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
     std::fs::write(&tmp, text).map_err(|e| AuthzError::UsersFile(e.to_string()))?;
     std::fs::rename(&tmp, path).map_err(|e| AuthzError::UsersFile(e.to_string()))?;
     Ok(())
 }
 
+/// Validate identity/password before creating any account. Bootstrap
+/// must not allow an empty username or empty/weak password to mint an
+/// admin account.
+pub fn validate_credentials(username: &str, password: &str) -> Result<(), AuthzError> {
+    if username.trim().is_empty()
+        || username.len() > 128
+        || username.chars().any(|c| c.is_control())
+    {
+        return Err(AuthzError::InvalidUsername);
+    }
+    if password.len() < 8 || password.chars().any(|c| c.is_control()) {
+        return Err(AuthzError::WeakPassword);
+    }
+    Ok(())
+}
+
 /// Add a user to the store. Duplicate usernames are rejected by name.
 pub fn add_user(users: &mut Vec<UserRecord>, username: &str, password: &str, role: Role) -> Result<(), AuthzError> {
+    validate_credentials(username, password)?;
     if users.iter().any(|u| u.username == username) {
         return Err(AuthzError::AlreadyExists(username.to_string()));
     }
     users.push(UserRecord::register(username, password, role));
     Ok(())
+}
+
+/// Guard the "at least one admin" invariant shared by delete/demote.
+pub fn can_remove_admin(users: &[UserRecord], username: &str, new_role: Option<Role>) -> Result<(), AuthzError> {
+    let user = users.iter().find(|u| u.username == username).ok_or(AuthzError::UnknownUser(username.to_string()))?;
+    let demoting_admin = user.role == Role::Admin && new_role != Some(Role::Admin);
+    if !demoting_admin {
+        return Ok(());
+    }
+    if users.iter().filter(|u| u.role == Role::Admin).count() > 1 {
+        Ok(())
+    } else {
+        Err(AuthzError::LastAdmin)
+    }
 }
 
 /// Authenticate against the store: unknown user and wrong password are
@@ -315,6 +397,7 @@ pub fn authenticate_or_bootstrap(
     password: &str,
 ) -> Result<(UserRecord, bool), AuthzError> {
     if users.is_empty() {
+        validate_credentials(username, password)?;
         let user = UserRecord::register(username, password, Role::Admin);
         users.push(user.clone());
         return Ok((user, true));
@@ -458,15 +541,66 @@ mod tests {
     #[test]
     fn first_login_on_empty_store_creates_admin() {
         let mut users = Vec::new();
-        let (user, bootstrapped) = authenticate_or_bootstrap(&mut users, "ada", "pw").unwrap();
+        let (user, bootstrapped) = authenticate_or_bootstrap(&mut users, "ada", "long-enough").unwrap();
         assert!(bootstrapped);
         assert_eq!(user.role, Role::Admin);
         assert_eq!(users.len(), 1);
-        assert!(user.verify("pw"));
+        assert!(user.verify("long-enough"));
         // The next login authenticates normally against the store.
-        let (again, bootstrapped_again) = authenticate_or_bootstrap(&mut users, "ada", "pw").unwrap();
+        let (again, bootstrapped_again) =
+            authenticate_or_bootstrap(&mut users, "ada", "long-enough").unwrap();
         assert!(!bootstrapped_again);
         assert_eq!(again.username, "ada");
+    }
+
+    #[test]
+    fn bootstrap_rejects_empty_username_and_weak_password() {
+        let mut users = Vec::new();
+        assert_eq!(
+            authenticate_or_bootstrap(&mut users, "", "long-enough").unwrap_err(),
+            AuthzError::InvalidUsername
+        );
+        assert_eq!(
+            authenticate_or_bootstrap(&mut users, "ada", "").unwrap_err(),
+            AuthzError::WeakPassword
+        );
+        assert!(users.is_empty());
+    }
+
+    #[test]
+    fn hashes_are_argon2id_phc_strings() {
+        let user = UserRecord::register("ada", "long-enough", Role::Admin);
+        assert!(user.password_hash.starts_with("$argon2id$"));
+        assert!(!user.needs_upgrade());
+        assert!(user.verify("long-enough"));
+        assert!(!user.verify("wrong-password"));
+    }
+
+    #[test]
+    fn legacy_sha256_hashes_verify_and_upgrade() {
+        let mut user = UserRecord::register("ada", "long-enough", Role::Admin);
+        user.salt = "0123456789abcdef0123456789abcdef".into();
+        user.password_hash = legacy_hash("long-enough", &user.salt);
+        assert!(user.needs_upgrade());
+        assert!(user.verify("long-enough"));
+        user.upgrade_password("long-enough");
+        assert!(!user.needs_upgrade());
+        assert!(user.verify("long-enough"));
+    }
+
+    #[test]
+    fn last_admin_cannot_be_removed() {
+        let admins = vec![UserRecord::register("ada", "long-enough", Role::Admin)];
+        assert_eq!(
+            can_remove_admin(&admins, "ada", Some(Role::Viewer)),
+            Err(AuthzError::LastAdmin)
+        );
+        let two = vec![
+            UserRecord::register("ada", "long-enough", Role::Admin),
+            UserRecord::register("bob", "long-enough", Role::Admin),
+        ];
+        assert!(can_remove_admin(&two, "ada", Some(Role::Viewer)).is_ok());
+        assert!(can_remove_admin(&two, "ada", None).is_ok());
     }
 
     /// Bootstrap only ever happens on an empty store — never a takeover

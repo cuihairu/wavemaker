@@ -287,6 +287,18 @@ pub fn build_shard_plan(
     })
 }
 
+/// Re-prefix an id after a move to a backend of a different kind. The
+/// numeric suffix is the controller-minted arrival index and stays
+/// stable; only the kind-carrying prefix changes.
+fn recast_id_for_kind(id: &str, kind: crate::backend_registry::BackendKind) -> String {
+    let suffix = id.rsplit_once('-').map(|(_, suffix)| suffix).unwrap_or(id);
+    let prefix = match kind {
+        crate::backend_registry::BackendKind::NativeRuntime => "actor-",
+        crate::backend_registry::BackendKind::EngineBot => "bot-",
+    };
+    format!("{prefix}{suffix}")
+}
+
 impl ShardPlan {
     /// D3-2: verify the digest on receipt. `false` means the entry
     /// data does not match the recorded digest — refuse, never guess.
@@ -297,9 +309,11 @@ impl ShardPlan {
     /// D3-4: explicit reallocation after worker loss. Entries on
     /// surviving backends keep them (minimal movement); entries on
     /// lost backends move to their shard's new deterministic owner.
-    /// W, rule, shard ids, ids, seeds and arrival times are all
-    /// UNCHANGED — only `backend_id` may move, and every move is
-    /// listed in the returned record. Actor/bot ids stay unique.
+    /// W, rule, shard ids, seeds and arrival times are UNCHANGED.
+    /// When the new owner has a different backend kind, the id prefix
+    /// is recast to match (suffix preserved), so the replanned fleet
+    /// still passes `verify_mixed_plan_conformance`. Every move —
+    /// including the new id — is listed in the returned record.
     pub fn replan_on_loss(
         &self,
         surviving: &[PlanBackend],
@@ -336,10 +350,10 @@ impl ShardPlan {
         let shard_counts = allocate_shards(surviving, self.worker_count)?;
         let mut sorted: Vec<&PlanBackend> = surviving.iter().collect();
         sorted.sort_by(|a, b| a.backend_id.cmp(&b.backend_id));
-        let mut shard_owner: Vec<&str> = Vec::with_capacity(self.worker_count as usize);
+        let mut shard_owner: Vec<&PlanBackend> = Vec::with_capacity(self.worker_count as usize);
         for (position, count) in shard_counts.iter().enumerate() {
             for _ in 0..*count {
-                shard_owner.push(sorted[position].backend_id.as_str());
+                shard_owner.push(sorted[position]);
             }
         }
         let mut moved = Vec::new();
@@ -348,12 +362,15 @@ impl ShardPlan {
             if ids.contains(&entry.backend_id.as_str()) {
                 continue;
             }
-            let to = shard_owner[entry.shard_id as usize].to_string();
+            let owner = shard_owner[entry.shard_id as usize];
+            let to = owner.backend_id.clone();
+            let new_id = recast_id_for_kind(&entry.actor_or_bot_id, owner.kind);
             moved.push(MovedEntry {
-                actor_or_bot_id: entry.actor_or_bot_id.clone(),
+                actor_or_bot_id: new_id.clone(),
                 from_backend: entry.backend_id.clone(),
                 to_backend: to.clone(),
             });
+            entry.actor_or_bot_id = new_id;
             entry.backend_id = to;
         }
         let new_digest = digest_entries(&entries);
@@ -546,11 +563,21 @@ mod tests {
         assert_eq!(replanned.worker_count, plan.worker_count);
         assert_eq!(replanned.rule, plan.rule);
         for (old, new) in plan.entries.iter().zip(&replanned.entries) {
-            assert_eq!(old.actor_or_bot_id, new.actor_or_bot_id);
+            // The arrival index (suffix) is stable; the prefix follows
+            // the new owner's kind, so a moved bot becomes an actor.
+            let old_suffix = old.actor_or_bot_id.rsplit_once('-').unwrap().1;
+            let new_suffix = new.actor_or_bot_id.rsplit_once('-').unwrap().1;
+            assert_eq!(old_suffix, new_suffix);
             assert_eq!(old.shard_id, new.shard_id);
             assert_eq!(old.seed, new.seed);
             assert_eq!(old.planned_at_unix_ms, new.planned_at_unix_ms);
         }
+        crate::mixed_swell::verify_mixed_plan_conformance(
+            &replanned,
+            &survivor,
+            &std::collections::BTreeMap::new(),
+        )
+        .expect("replanned mixed fleet must be kind-consistent");
         // Minimal movement: entries already on b-native stay put.
         for (old, new) in plan.entries.iter().zip(&replanned.entries) {
             if old.backend_id == "b-native" {
@@ -568,7 +595,12 @@ mod tests {
         assert_eq!(moved_ids.len(), 8, "all bot-backend entries moved");
         for entry in &plan.entries {
             if entry.backend_id == "a-bot" {
-                assert!(moved_ids.contains(&entry.actor_or_bot_id.as_str()));
+                let suffix = entry.actor_or_bot_id.rsplit_once('-').unwrap().1;
+                let recast = format!("actor-{suffix}");
+                assert!(
+                    moved_ids.contains(&recast.as_str()),
+                    "moved record must name the recast id"
+                );
             }
         }
         assert!(record

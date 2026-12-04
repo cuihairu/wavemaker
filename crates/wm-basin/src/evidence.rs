@@ -107,7 +107,21 @@ impl EvidenceArchive {
     /// returned as a named error. Best-effort: neither outcome throws
     /// away the references.
     pub fn archive_status(&self, evidence_dir: &str) -> ArchiveStatus {
-        let full = self.swell_dir.join(evidence_dir);
+        // Report-supplied references must stay under the swell directory.
+        let relative = std::path::Path::new(evidence_dir);
+        if relative.is_absolute()
+            || evidence_dir
+                .split(['/', '\\'])
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return ArchiveStatus {
+                dir: evidence_dir.to_string(),
+                exists: false,
+                entries: Vec::new(),
+                error: Some("invalid evidence path".to_string()),
+            };
+        }
+        let full = self.swell_dir.join(relative);
         match fs::read_dir(&full) {
             Ok(entries) => ArchiveStatus {
                 dir: evidence_dir.to_string(),

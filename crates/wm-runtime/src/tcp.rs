@@ -49,6 +49,7 @@ impl Transport for TcpTransport {
         }
         match self.stream.write(buf) {
             Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => self.send(buf),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(TransportError::WouldBlock),
             Err(e) => {
                 self.open = false;
@@ -74,6 +75,7 @@ impl Transport for TcpTransport {
                 Err(TransportError::Closed)
             }
             Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(0),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
             Err(e) => {
                 self.open = false;

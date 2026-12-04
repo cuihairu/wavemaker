@@ -52,9 +52,23 @@ pub enum BaselineError {
 }
 
 /// The no-load sample set, sanity-checked at construction.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OverheadSamples {
     samples: Vec<OverheadSample>,
+}
+
+impl<'de> Deserialize<'de> for OverheadSamples {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Repr {
+            samples: Vec<OverheadSample>,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        OverheadSamples::new(repr.samples).map_err(serde::de::Error::custom)
+    }
 }
 
 impl OverheadSamples {
@@ -91,7 +105,7 @@ impl OverheadSamples {
             .iter()
             .map(|sample| sample.overhead_ratio)
             .collect();
-        ratios.sort_by(|a, b| a.partial_cmp(b).expect("ratios are finite"));
+        ratios.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         ratios
     }
 
@@ -103,6 +117,11 @@ impl OverheadSamples {
     /// against (robust against one noisy probe tick).
     pub fn median_ratio(&self) -> f64 {
         let ratios = self.sorted_ratios();
+        // `Deserialize` can construct an empty set by bypassing `new`.
+        // No median exists; surface NaN rather than panicking on `len - 1`.
+        if ratios.is_empty() {
+            return f64::NAN;
+        }
         let middle = ratios.len() / 2;
         if ratios.len() % 2 == 1 {
             ratios[middle]
@@ -245,6 +264,23 @@ mod tests {
                 Err(BaselineError::InvalidRatio(_))
             ));
         }
+    }
+
+    #[test]
+    fn deserialising_samples_reuses_construction_validation() {
+        for yaml in [
+            "samples: []\n",
+            "samples:\n  - at_unix_ms: 0\n    overhead_ratio: .nan\n",
+            "samples:\n  - at_unix_ms: 0\n    overhead_ratio: 1.5\n",
+        ] {
+            assert!(
+                serde_yaml::from_str::<OverheadSamples>(yaml).is_err(),
+                "invalid sample set must not deserialize: {yaml}"
+            );
+        }
+        let valid = "samples:\n  - at_unix_ms: 0\n    overhead_ratio: 0.01\n";
+        let parsed: OverheadSamples = serde_yaml::from_str(valid).expect("valid set");
+        assert_eq!(parsed.len(), 1);
     }
 
     #[test]

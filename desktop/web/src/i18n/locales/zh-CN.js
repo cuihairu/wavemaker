@@ -98,7 +98,7 @@ export default {
     colCreated: '创建时间',
   },
   spectrum: {
-    placeholder: 'spectrum.yaml 的路径',
+    placeholder: '应用数据 / spectra 下的 spectrum.yaml',
     load: '加载',
     save: '保存',
     validate: '校验',
@@ -189,6 +189,9 @@ export default {
     username: '用户名',
     password: '密码',
     role: '角色',
+    roleViewer: '查看者',
+    roleOperator: '操作员',
+    roleAdmin: '管理员',
     create: '创建',
     manageDenied: '用户管理需要 admin 角色。',
     noticeCreated: '已创建 {name}({role})',

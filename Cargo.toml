@@ -17,7 +17,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/cui/wavemaker"
+repository = "https://github.com/cuihairu/wavemaker"
 rust-version = "1.85"
 
 [workspace.dependencies]

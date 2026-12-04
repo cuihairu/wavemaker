@@ -44,17 +44,17 @@ pub struct AssertionOutcome {
 /// identifier. Specs are configuration; providers are code — the join is
 /// resolved at execution time and a missing entry is a no-show.
 #[derive(Default)]
-pub struct ProviderSet<'a> {
-    entries: BTreeMap<String, &'a dyn AssertionProviderContract>,
+pub struct ProviderSet {
+    entries: BTreeMap<String, std::sync::Arc<dyn AssertionProviderContract>>,
 }
 
-impl<'a> ProviderSet<'a> {
-    pub fn put(&mut self, name: &str, provider: &'a dyn AssertionProviderContract) {
+impl ProviderSet {
+    pub fn put(&mut self, name: &str, provider: std::sync::Arc<dyn AssertionProviderContract>) {
         self.entries.insert(name.to_string(), provider);
     }
 
-    pub fn resolve(&self, name: &str) -> Option<&'a dyn AssertionProviderContract> {
-        self.entries.get(name).copied()
+    pub fn resolve(&self, name: &str) -> Option<std::sync::Arc<dyn AssertionProviderContract>> {
+        self.entries.get(name).cloned()
     }
 }
 
@@ -147,7 +147,7 @@ impl AssertionScheduler {
     /// clock at the moment of execution.
     pub fn on_scenario_finished(
         &mut self,
-        providers: &ProviderSet<'_>,
+        providers: &ProviderSet,
         context: &ScenarioWindow,
         checked_at_rfc3339: &str,
     ) -> Vec<AssertionOutcome> {
@@ -182,7 +182,7 @@ impl AssertionScheduler {
     /// false` disables the window — it never fires.
     pub fn on_recovery_completed(
         &mut self,
-        providers: &ProviderSet<'_>,
+        providers: &ProviderSet,
         context: &RecoveryWindow,
         checked_at_rfc3339: &str,
     ) -> Vec<AssertionOutcome> {
@@ -220,7 +220,7 @@ impl AssertionScheduler {
     /// feed them into instantaneous circuit-breaking.
     pub fn on_tick(
         &mut self,
-        providers: &ProviderSet<'_>,
+        providers: &ProviderSet,
         swell_id: &str,
         backend_id: &str,
         now_unix_ms: i64,
@@ -295,7 +295,7 @@ impl AssertionScheduler {
     fn execute_spec(
         &mut self,
         index: usize,
-        providers: &ProviderSet<'_>,
+        providers: &ProviderSet,
         mut window: WindowContext,
         checked_at_rfc3339: &str,
     ) -> Vec<AssertionOutcome> {
@@ -306,10 +306,36 @@ impl AssertionScheduler {
             }
         }
         let outcome = match providers.resolve(&spec.provider) {
-            Some(provider) => AssertionOutcome {
-                record: provider.execute(&spec.name, &spec.params, &window),
-                on_fail: spec.on_fail,
-            },
+            Some(provider) => {
+                // The provider contract is synchronous. Execute it on a
+                // detached worker thread so a hung provider maps to
+                // `inconclusive` instead of blocking report generation
+                // forever. Owned clones keep the worker independent of
+                // the scheduler's borrows.
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let name = spec.name.clone();
+                let params = spec.params.clone();
+                let window = window.clone();
+                let worker = std::sync::Arc::clone(&provider);
+                std::thread::spawn(move || {
+                    let record = worker.execute(&name, &params, &window);
+                    let _ = sender.send(record);
+                });
+                let record =
+                    match receiver.recv_timeout(std::time::Duration::from_secs(spec.timeout_s)) {
+                        Ok(record) => record,
+                        Err(_) => inconclusive_no_show(
+                            &spec.provider,
+                            &spec.name,
+                            checked_at_rfc3339,
+                            &format!("provider exceeded the declared {}s timeout", spec.timeout_s),
+                        ),
+                    };
+                AssertionOutcome {
+                    record,
+                    on_fail: spec.on_fail,
+                }
+            }
             None => AssertionOutcome {
                 record: inconclusive_no_show(
                     &spec.provider,
@@ -334,7 +360,7 @@ mod tests {
         AssertionStatus, EvidenceKind, EvidenceRef, PeriodicInterval, RecordWindow,
     };
 
-    fn providers_with(recording: &Recording) -> ProviderSet<'_> {
+    fn providers_with(recording: std::sync::Arc<Recording>) -> ProviderSet {
         let mut providers = ProviderSet::default();
         providers.put("audit", recording);
         providers
@@ -368,13 +394,13 @@ mod tests {
     /// A provider that records every window it was given and returns a
     /// pass carrying the trigger back — enough to assert scheduling.
     struct Recording {
-        seen_windows: std::cell::RefCell<Vec<WindowContext>>,
+        seen_windows: std::sync::Mutex<Vec<WindowContext>>,
     }
 
     impl Recording {
         fn new() -> Self {
             Self {
-                seen_windows: std::cell::RefCell::new(Vec::new()),
+                seen_windows: std::sync::Mutex::new(Vec::new()),
             }
         }
     }
@@ -386,7 +412,7 @@ mod tests {
             _params: &Map<String, Value>,
             context: &WindowContext,
         ) -> AssertionRecord {
-            self.seen_windows.borrow_mut().push(context.clone());
+            self.seen_windows.lock().unwrap().push(context.clone());
             AssertionRecord {
                 provider: "audit".into(),
                 name: name.into(),
@@ -428,8 +454,8 @@ mod tests {
 
     #[test]
     fn scenario_finish_fires_matching_window_with_actual_times() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let mut scheduler = AssertionScheduler::register(vec![
             scenario_spec("dupes", "create-role"),
             scenario_spec("other", "delete-role"),
@@ -445,7 +471,7 @@ mod tests {
         assert_eq!(fired[0].record.status, AssertionStatus::Pass);
         assert_eq!(fired[0].record.trigger, Some(Trigger::AfterScenario));
         {
-            let seen = recording.seen_windows.borrow();
+            let seen = recording.seen_windows.lock().unwrap();
             assert_eq!(seen.len(), 1);
             assert_eq!(seen[0].window_start_unix_ms, 1_000);
             assert_eq!(seen[0].window_end_unix_ms, 9_000);
@@ -468,8 +494,8 @@ mod tests {
 
     #[test]
     fn recovery_window_uses_fault_start_to_recovery_end() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let enabled = AssertionSpec {
             name: "reward-audit".into(),
             when: vec![TriggerSpec::AfterRecovery {
@@ -499,7 +525,7 @@ mod tests {
         );
         // after_recovery: false never fires; true fires exactly once.
         assert_eq!(fired.len(), 1);
-        let seen = recording.seen_windows.borrow();
+        let seen = recording.seen_windows.lock().unwrap();
         assert_eq!(seen[0].window_start_unix_ms, 5_000);
         assert_eq!(seen[0].window_end_unix_ms, 12_000);
         assert_eq!(seen[0].trigger, Trigger::AfterRecovery);
@@ -507,8 +533,8 @@ mod tests {
 
     #[test]
     fn periodic_fires_immediately_then_on_boundaries() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let mut scheduler = AssertionScheduler::register(vec![AssertionSpec {
             name: "probe".into(),
             when: vec![TriggerSpec::Periodic {
@@ -534,7 +560,7 @@ mod tests {
         );
         let fired = scheduler.on_tick(&providers, "sw-1", "kb", 61_000, "2026-11-10T00:01:01Z");
         assert_eq!(fired.len(), 1);
-        let seen = recording.seen_windows.borrow();
+        let seen = recording.seen_windows.lock().unwrap();
         assert_eq!(seen[1].trigger, Trigger::Periodic);
         assert_eq!(seen[1].window_end_unix_ms, 61_000);
         assert_eq!(scheduler.outcomes().len(), 2);
@@ -542,8 +568,8 @@ mod tests {
 
     #[test]
     fn unregistered_provider_is_inconclusive_never_pass() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let spec = AssertionSpec {
             provider: "ghost".into(),
             ..scenario_spec("orphan", "create-role")
@@ -567,8 +593,8 @@ mod tests {
 
     #[test]
     fn finalize_unfired_covers_mandatory_windows_only() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let mut scheduler = AssertionScheduler::register(vec![
             scenario_spec("never-fired", "scenario-that-never-ran"),
             AssertionSpec {
@@ -598,8 +624,8 @@ mod tests {
 
     #[test]
     fn attached_evidence_dir_rides_in_the_window_context() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let mut scheduler =
             AssertionScheduler::register(vec![scenario_spec("no-duplicate-roles", "create-role")])
                 .expect("register");
@@ -616,7 +642,7 @@ mod tests {
             "2026-11-10T00:01:00Z",
         );
         {
-            let seen = recording.seen_windows.borrow();
+            let seen = recording.seen_windows.lock().unwrap();
             assert_eq!(
                 seen[0].evidence_dir.as_deref(),
                 Some("evidence/no-duplicate-roles/20261110T000000Z")
@@ -632,14 +658,63 @@ mod tests {
             &ScenarioWindow::sample(),
             "2026-11-10T00:01:00Z",
         );
-        let seen = recording.seen_windows.borrow();
+        let seen = recording.seen_windows.lock().unwrap();
         assert_eq!(seen[1].evidence_dir, None);
     }
 
     #[test]
+    fn a_hung_provider_is_inconclusive_after_the_declared_timeout() {
+        struct Hung;
+        impl AssertionProviderContract for Hung {
+            fn execute(
+                &self,
+                name: &str,
+                _params: &serde_json::Map<String, serde_json::Value>,
+                _context: &WindowContext,
+            ) -> AssertionRecord {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                AssertionRecord {
+                    provider: "audit".into(),
+                    name: name.into(),
+                    status: AssertionStatus::Pass,
+                    checked_at: "never".into(),
+                    window: None,
+                    trigger: None,
+                    message: None,
+                    evidence: vec![crate::assertions::EvidenceRef {
+                        kind: crate::assertions::EvidenceKind::Other,
+                        reference: "hung://provider".into(),
+                    }],
+                }
+            }
+        }
+        let mut providers = ProviderSet::default();
+        providers.put("audit", std::sync::Arc::new(Hung));
+        let timeout = AssertionSpec {
+            timeout_s: 1,
+            ..scenario_spec("hung-audit", "create-role")
+        };
+        let mut scheduler = AssertionScheduler::register(vec![timeout]).expect("register");
+        let started = std::time::Instant::now();
+        let fired = scheduler.on_scenario_finished(
+            &providers,
+            &ScenarioWindow::sample(),
+            "2026-11-10T00:01:00Z",
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(fired[0].record.status, AssertionStatus::Inconclusive);
+        assert!(fired[0]
+            .record
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("timeout"));
+    }
+
+    #[test]
     fn outcomes_carry_on_fail_for_circuit_breaking() {
-        let recording = Recording::new();
-        let providers = providers_with(&recording);
+        let recording = std::sync::Arc::new(Recording::new());
+        let providers = providers_with(std::sync::Arc::clone(&recording));
         let critical = AssertionSpec {
             name: "critical-audit".into(),
             on_fail: OnFail::MarkCritical,

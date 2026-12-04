@@ -47,6 +47,9 @@ impl SeededRng {
 
     /// Uniform in `[low, high)` (empty range yields `low`).
     ///
+    /// Uses a convex combination instead of `low + u * (high - low)` so that
+    /// finite extreme endpoints cannot overflow the span to infinity.
+    ///
     /// # Panics
     /// Panics if `high < low` or the range is not finite.
     pub fn next_range_f64(&mut self, low: f64, high: f64) -> f64 {
@@ -55,7 +58,11 @@ impl SeededRng {
             low.is_finite() && high.is_finite(),
             "range bounds must be finite"
         );
-        low + self.next_f64() * (high - low)
+        if high == low {
+            return low;
+        }
+        let u = self.next_f64();
+        (1.0 - u) * low + u * high
     }
 
     /// Uniform integer in `[low, high)` (empty range yields `low`).
@@ -168,6 +175,16 @@ mod tests {
         let mut rng = SeededRng::new(17);
         assert_eq!(rng.next_range_u64(4, 4), 4);
         assert_eq!(rng.next_range_f64(2.0, 2.0), 2.0);
+    }
+
+    #[test]
+    fn extreme_finite_range_does_not_overflow_to_infinity() {
+        let mut rng = SeededRng::new(23);
+        for _ in 0..10_000 {
+            let draw = rng.next_range_f64(-f64::MAX, f64::MAX);
+            assert!(draw.is_finite(), "draw {draw} overflowed");
+            assert!((-f64::MAX..=f64::MAX).contains(&draw));
+        }
     }
 
     #[test]

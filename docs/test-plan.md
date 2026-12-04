@@ -18,7 +18,7 @@ model, zero IO); the executor is `wm test run` (`crates/wm-cli/src/runner.rs`).
 ```bash
 cargo build -p wm-cli
 ./examples/run_demo.sh                          # all three demo plans
-wm test run examples/plans/smoke.toml --time-scale 0   # one plan, instant
+./target/debug/wm test run examples/plans/smoke.toml --time-scale 0   # one plan, instant
 ```
 
 Without a real game server the default backend is the in-process **stub**

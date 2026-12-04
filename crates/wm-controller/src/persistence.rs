@@ -32,6 +32,7 @@ use std::path::Path;
 
 use crate::backend_registry::{BackendRegistry, BackendSnapshot};
 use crate::registry::{WorkerRegistry, WorkerSnapshot};
+use crate::state::ControllerStateSnapshot;
 
 /// The complete controller restart snapshot: both registries.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -54,10 +55,38 @@ pub enum PersistenceError {
 
 /// Write the snapshot atomically (temp file + rename, no torn reads).
 pub fn save_snapshot(path: &Path, snapshot: &ControllerSnapshot) -> Result<(), PersistenceError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let json = serde_json::to_string_pretty(snapshot).map_err(PersistenceError::Serialize)?;
-    let tmp = path.with_extension("json.tmp");
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
     std::fs::write(&tmp, json).map_err(|e| PersistenceError::Io(path.display().to_string(), e))?;
     std::fs::rename(&tmp, path).map_err(|e| PersistenceError::Io(path.display().to_string(), e))
+}
+
+/// Persist the phase-1 `ControllerState` (runs + simple worker map) that
+/// the production HTTP/gRPC paths actually mutate. The registry snapshot
+/// above remains the Phase-5 format; both are atomic and never share a
+/// temp file name.
+pub fn save_state_snapshot(
+    path: &Path,
+    snapshot: &ControllerStateSnapshot,
+) -> Result<(), PersistenceError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let json = serde_json::to_string_pretty(snapshot).map_err(PersistenceError::Serialize)?;
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("state.tmp.{}.{}", std::process::id(), seq));
+    std::fs::write(&tmp, json).map_err(|e| PersistenceError::Io(path.display().to_string(), e))?;
+    std::fs::rename(&tmp, path).map_err(|e| PersistenceError::Io(path.display().to_string(), e))
+}
+
+/// Load the phase-1 state snapshot. A missing file is reported as an IO
+/// error so the caller decides whether "fresh install" is legitimate.
+pub fn load_state_snapshot(path: &Path) -> Result<ControllerStateSnapshot, PersistenceError> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| PersistenceError::Io(path.display().to_string(), e))?;
+    serde_json::from_str(&raw).map_err(|e| PersistenceError::Corrupt(path.display().to_string(), e))
 }
 
 /// Read a snapshot back. Deserialization is the first gate — a

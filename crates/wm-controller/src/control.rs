@@ -15,6 +15,29 @@ pub struct ControlServiceImpl {
     pub heartbeat_interval_ms: u32,
 }
 
+/// gRPC interceptor enforcing the same bearer token as the HTTP surface.
+/// With no token configured the controller is loopback-only (checked by
+/// `ControllerConfig::validate` at startup), so this is a no-op locally.
+pub fn grpc_auth_interceptor(
+    token: Option<String>,
+) -> impl FnMut(Request<()>) -> Result<Request<()>, Status> + Clone {
+    move |request: Request<()>| {
+        let Some(expected) = &token else {
+            return Ok(request);
+        };
+        let expected = format!("Bearer {expected}");
+        let provided = request
+            .metadata()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok());
+        if provided == Some(expected.as_str()) {
+            Ok(request)
+        } else {
+            Err(Status::unauthenticated("missing or invalid bearer token"))
+        }
+    }
+}
+
 fn ok_result(generation: u64) -> OperationResult {
     OperationResult {
         code: ErrorCode::Ok as i32,
@@ -79,6 +102,9 @@ impl ControlService for ControlServiceImpl {
             req.adapter_version,
             req.runtime_version,
         );
+        self.state
+            .persist()
+            .map_err(|e| Status::internal(e.to_string()))?;
         tracing::info!(worker_id = %req.worker_id, generation, "worker registered");
 
         Ok(Response::new(RegisterWorkerResponse {
@@ -108,16 +134,27 @@ impl ControlService for ControlServiceImpl {
         }
 
         if !self.state.heartbeat(&req.worker_id, req.generation) {
-            return Ok(Response::new(HeartbeatResponse {
-                result: Some(failed(
+            let current = self.state.worker(&req.worker_id).map(|w| w.generation);
+            let (code, reason, detail) = match current {
+                Some(current) if req.generation > current => (
+                    ErrorCode::FailedPrecondition,
+                    "generation_mismatch_resync_required",
+                    format!(
+                        "heartbeat generation {} is ahead of the registered generation {}; re-register",
+                        req.generation, current
+                    ),
+                ),
+                _ => (
                     ErrorCode::Aborted,
                     "stale_generation",
                     format!(
-                        "heartbeat generation {} is behind the registered generation",
+                        "heartbeat generation {} does not match the registered generation",
                         req.generation
                     ),
-                    0,
-                )),
+                ),
+            };
+            return Ok(Response::new(HeartbeatResponse {
+                result: Some(failed(code, reason, detail, 0)),
                 accepted: false,
             }));
         }
@@ -212,6 +249,36 @@ mod tests {
             .into_inner();
         assert!(hb.accepted);
         assert_eq!(hb.result.unwrap().code(), ErrorCode::Ok);
+    }
+
+    #[tokio::test]
+    async fn future_generation_heartbeat_requires_resync() {
+        let svc = svc();
+        let generation = register_ok(&svc, "worker-a").await.generation;
+        let hb = svc
+            .heartbeat(Request::new(HeartbeatRequest {
+                worker_id: "worker-a".into(),
+                generation: u64::MAX,
+                load: None,
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!hb.accepted);
+        let result = hb.result.unwrap();
+        assert_eq!(result.code(), ErrorCode::FailedPrecondition);
+        assert_eq!(result.reason_code, "generation_mismatch_resync_required");
+        // A normal beat from the genuine generation still works.
+        let hb = svc
+            .heartbeat(Request::new(HeartbeatRequest {
+                worker_id: "worker-a".into(),
+                generation,
+                load: None,
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(hb.accepted);
     }
 
     #[tokio::test]

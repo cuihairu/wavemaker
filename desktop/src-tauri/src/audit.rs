@@ -164,9 +164,12 @@ pub fn record(
     username: Option<String>,
     detail: &str,
 ) -> Result<(), String> {
-    let _guard = AUDIT_LOCK.lock().map_err(|_| "audit_lock_poisoned".to_string())?;
-    let entries = load_entries(path).map_err(|e| format!("audit_read_failed: {e:?}"))?;
-    let seq = entries.last().map(|e| e.seq + 1).unwrap_or(1);
+    let _guard = AUDIT_LOCK.lock().map_err(|_| "AUDIT_LOCK_FAILED".to_string())?;
+    let entries = load_entries(path).map_err(|e| crate::users::internal_error("AUDIT_READ_FAILED", e))?;
+    let seq = entries
+        .last()
+        .map(|e| e.seq.saturating_add(1))
+        .unwrap_or(1);
     let entry = AuditEntry {
         seq,
         timestamp_ms: now_ms(),
@@ -175,7 +178,7 @@ pub fn record(
         outcome: if allowed { AuditOutcome::Allowed } else { AuditOutcome::Denied },
         detail: detail.to_string(),
     };
-    append_entry(path, &entry).map_err(|e| format!("audit_write_failed: {e:?}"))
+    append_entry(path, &entry).map_err(|e| crate::users::internal_error("AUDIT_WRITE_FAILED", e))
 }
 
 fn now_ms() -> u64 {
@@ -240,8 +243,9 @@ pub fn query_audit(
     authorize(&app, &state, Action::View, "query audit log")?;
     let filter = filter.unwrap_or_default();
     let path = app_data_dir(&app)?.join("audit.jsonl");
-    let entries = load_entries(&path).map_err(|e| format!("cannot read audit trail: {e:?}"))?;
-    let matched = filter_entries(&entries, &filter).map_err(|e| format!("bad audit filter: {e:?}"))?;
+    let entries = load_entries(&path).map_err(|e| crate::users::internal_error("AUDIT_READ_FAILED", e))?;
+    let matched = filter_entries(&entries, &filter)
+        .map_err(|e| crate::users::internal_error("AUDIT_BAD_FILTER", e))?;
     Ok(matched.iter().map(AuditRow::from).collect())
 }
 

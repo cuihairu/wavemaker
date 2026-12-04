@@ -27,9 +27,10 @@ bytes differ across zlib implementations and are not compared byte-for-byte.
 ## Regeneration
 
 Fixture regeneration requires JDK 21+, Go 1.22+, Python 3. The jar comes from
-Maven Central; the Go module from the module proxy.
+Maven Central; the Go module from the module proxy. Python checks: `python3 -m pip install -r tools/requirements.txt`.
 
 ```sh
+export REPO="$(git rev-parse --show-toplevel)"
 mkdir -p /tmp/hdr-ref && cd /tmp/hdr-ref
 curl -sO https://repo1.maven.org/maven2/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.jar
 javac -cp HdrHistogram-2.2.2.jar $REPO/tools/hdr_conformance/java/HdrRef.java

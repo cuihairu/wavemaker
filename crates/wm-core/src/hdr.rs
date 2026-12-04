@@ -106,9 +106,9 @@ impl HdrParameters {
                 "lowestDiscernibleValue must be >= 1",
             ));
         }
-        if self.significant_figures > 5 {
+        if self.significant_figures == 0 || self.significant_figures > 5 {
             return Err(HdrError::InvalidParameters(
-                "significantFigures must be <= 5",
+                "significantFigures must be between 1 and 5",
             ));
         }
         if highest < lowest {
@@ -469,7 +469,7 @@ impl Histogram {
             return Err(HdrError::Unsupported("nonzero normalizingIndexOffset"));
         }
         let significant_figures = i32::from_be_bytes(inner[12..16].try_into().expect("4 bytes"));
-        if !(0..=5).contains(&significant_figures) {
+        if !(1..=5).contains(&significant_figures) {
             return Err(HdrError::Corrupt("significant figures out of range"));
         }
         let lowest = i64::from_be_bytes(inner[16..24].try_into().expect("8 bytes"));
@@ -650,6 +650,7 @@ mod tests {
     #[test]
     fn rejects_invalid_parameters() {
         assert!(HdrParameters::new(0, 2, 100).is_err());
+        assert!(HdrParameters::new(1, 0, 100).is_err());
         assert!(HdrParameters::new(1, 6, 100).is_err());
         assert!(HdrParameters::new(100, 2, 1).is_err());
     }

@@ -51,10 +51,14 @@ pub struct SessionTransition {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("illegal session transition {from:?} -> {to:?}")]
-pub struct SessionStateError {
-    pub from: SessionState,
-    pub to: SessionState,
+pub enum SessionStateError {
+    #[error("illegal session transition {from:?} -> {to:?}")]
+    Illegal {
+        from: SessionState,
+        to: SessionState,
+    },
+    #[error("non-monotonic session time: {at_ns} < {last_ns}")]
+    NonMonotonicTime { at_ns: u64, last_ns: u64 },
 }
 
 /// Validated, fully audited state machine for one session.
@@ -82,8 +86,7 @@ impl SessionMachine {
 
     /// Apply a transition, rejecting illegal ones without mutating anything.
     ///
-    /// # Panics
-    /// Panics if `at_ns` is earlier than the previous transition's timestamp.
+    /// Returns `NonMonotonicTime` on clock rollback instead of panicking.
     pub fn transition(
         &mut self,
         to: SessionState,
@@ -92,11 +95,12 @@ impl SessionMachine {
     ) -> Result<(), SessionStateError> {
         if Self::is_legal(self.state, to) {
             if let Some(last) = self.history.last() {
-                assert!(
-                    at_ns >= last.at_ns,
-                    "session transitions must be monotonic in time: {at_ns} < {}",
-                    last.at_ns
-                );
+                if at_ns < last.at_ns {
+                    return Err(SessionStateError::NonMonotonicTime {
+                        at_ns,
+                        last_ns: last.at_ns,
+                    });
+                }
             }
             let from = self.state;
             self.state = to;
@@ -108,7 +112,7 @@ impl SessionMachine {
             });
             Ok(())
         } else {
-            Err(SessionStateError {
+            Err(SessionStateError::Illegal {
                 from: self.state,
                 to,
             })
@@ -258,11 +262,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "monotonic")]
-    fn backwards_timestamps_are_refused() {
+    fn backwards_timestamps_are_refused_without_panicking() {
         let mut s = SessionMachine::new();
         s.transition(SessionState::Scheduled, 100, "s").unwrap();
-        s.transition(SessionState::Creating, 50, "time travel")
-            .unwrap();
+        let err = s
+            .transition(SessionState::Creating, 50, "time travel")
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SessionStateError::NonMonotonicTime {
+                at_ns: 50,
+                last_ns: 100
+            }
+        ));
+        assert_eq!(s.history().len(), 1);
     }
 }

@@ -119,6 +119,13 @@ pub(crate) struct ParsedUrl {
 }
 
 pub(crate) fn parse_url(url: &str) -> Result<ParsedUrl, ProviderError> {
+    // CR/LF (and any other control byte) in a URL would be copied into
+    // the request line and headers — a request-smuggling vector.
+    if url.chars().any(|c| c.is_control()) {
+        return Err(ProviderError::BadResponse(
+            "control character in url".to_string(),
+        ));
+    }
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| ProviderError::BadResponse(format!("malformed url {url}")))?;

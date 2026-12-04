@@ -50,7 +50,12 @@ async function runQuery(filter) {
 }
 
 function time(isoMs) {
-  return new Date(isoMs).toISOString()
+  if (!Number.isFinite(isoMs)) return '—'
+  try {
+    return new Date(isoMs).toISOString()
+  } catch {
+    return '—'
+  }
 }
 
 onMounted(() => runQuery({}))

@@ -24,6 +24,9 @@ const report = ref(null)
 const timeline = ref(null)
 const savedMessage = ref('')
 const error = ref('')
+// Latest request wins: slow Load/Validate/Save/Timeline replies must
+// never overwrite results from a newer user action.
+let requestSeq = 0
 
 const W = 240
 const H = 100
@@ -68,40 +71,53 @@ function reset() {
   error.value = ''
 }
 
-async function onLoad() {
+function begin() {
+  const seq = ++requestSeq
   reset()
+  return seq
+}
+
+function stale(seq) {
+  return seq !== requestSeq
+}
+
+async function onLoad() {
+  const seq = begin()
   try {
-    content.value = await loadSpectrum(path.value)
+    const loaded = await loadSpectrum(path.value)
+    if (!stale(seq)) content.value = loaded
   } catch (err) {
-    error.value = err.message || String(err)
+    if (!stale(seq)) error.value = err.message || String(err)
   }
 }
 
 async function onValidate() {
-  reset()
+  const seq = begin()
   try {
-    report.value = await validateSpectrum(content.value)
+    const result = await validateSpectrum(content.value)
+    if (!stale(seq)) report.value = result
   } catch (err) {
-    error.value = err.message || String(err)
+    if (!stale(seq)) error.value = err.message || String(err)
   }
 }
 
 async function onSave() {
-  reset()
+  const seq = begin()
   try {
     await saveSpectrum(path.value, content.value)
-    savedMessage.value = t('spectrum.saved', { path: path.value })
+    if (!stale(seq)) savedMessage.value = t('spectrum.saved', { path: path.value })
   } catch (err) {
-    error.value = err.message || String(err)
+    if (!stale(seq)) error.value = err.message || String(err)
   }
 }
 
 async function onTimeline() {
-  reset()
+  const seq = begin()
   try {
-    timeline.value = await timelineFor(content.value)
+    const result = await timelineFor(content.value)
+    if (!stale(seq)) timeline.value = result
   } catch (err) {
-    error.value = err.message || String(err)
+    if (!stale(seq)) error.value = err.message || String(err)
   }
 }
 </script>

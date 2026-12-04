@@ -138,10 +138,27 @@ impl ControllerClient {
 
     /// Stop a run. Idempotent on the controller side.
     pub fn stop_run(&self, run_id: &str) -> Result<RunInfo, CommandError> {
-        let url = format!("{}/api/v1/runs/{run_id}/stop", self.base);
+        let url = format!(
+            "{}/api/v1/runs/{}/stop",
+            self.base,
+            encode_path_segment(run_id)
+        );
         let resp = ureq::post(&url).call().map_err(|e| map_request(&url, e))?;
         decode(resp, &url)
     }
+}
+
+/// Percent-encode a controller-issued id before using it in a REST path.
+fn encode_path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn decode<T: serde::de::DeserializeOwned>(

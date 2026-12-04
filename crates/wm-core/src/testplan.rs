@@ -388,7 +388,7 @@ impl TestPlan {
         }
         match step.action {
             ActionName::Prepare => {
-                if p.timeout_secs.is_some_and(|t| t <= 0.0) {
+                if p.timeout_secs.is_some_and(|t| !t.is_finite() || t <= 0.0) {
                     v.push(PlanViolation {
                         code: "E_TIMEOUT_NON_POSITIVE",
                         field: field("timeout_secs"),
@@ -396,7 +396,7 @@ impl TestPlan {
                         severity: Severity::Error,
                     });
                 }
-                if p.warmup_secs.is_some_and(|t| t < 0.0) {
+                if p.warmup_secs.is_some_and(|t| !t.is_finite() || t < 0.0) {
                     v.push(PlanViolation {
                         code: "E_WARMUP_NEGATIVE",
                         field: field("warmup_secs"),
@@ -419,7 +419,7 @@ impl TestPlan {
                         severity: Severity::Error,
                     });
                 }
-                if p.duration_secs.is_some_and(|d| d <= 0.0) {
+                if p.duration_secs.is_some_and(|d| !d.is_finite() || d <= 0.0) {
                     v.push(PlanViolation {
                         code: "E_DURATION_NON_POSITIVE",
                         field: field("duration_secs"),
@@ -429,7 +429,7 @@ impl TestPlan {
                 }
             }
             ActionName::Hold | ActionName::Cooldown => {
-                if !p.secs.is_some_and(|s| s > 0.0) {
+                if !p.secs.is_some_and(|s| s.is_finite() && s > 0.0) {
                     v.push(PlanViolation {
                         code: "E_SECS_REQUIRED",
                         field: field("secs"),
@@ -465,7 +465,10 @@ impl TestPlan {
                         message: "step_load needs at least one concurrency level".into(),
                         severity: Severity::Error,
                     }),
-                    Some(l) if !l.windows(2).all(|w| w[0] < w[1]) => {
+                    Some(l)
+                        if !l.iter().all(|v| v.is_finite())
+                            || !l.windows(2).all(|w| w[0] < w[1]) =>
+                    {
                         v.push(PlanViolation {
                             code: "E_LEVELS_UNORDERED",
                             field: field("levels"),
@@ -476,7 +479,7 @@ impl TestPlan {
                     }
                     Some(_) => {}
                 }
-                if !p.step_secs.is_some_and(|s| s > 0.0) {
+                if !p.step_secs.is_some_and(|s| s.is_finite() && s > 0.0) {
                     v.push(PlanViolation {
                         code: "E_STEP_SECS_REQUIRED",
                         field: field("step_secs"),
@@ -523,6 +526,14 @@ impl TestPlan {
                         severity: Severity::Error,
                     });
                 }
+                if [p.max, p.min].into_iter().flatten().any(|v| !v.is_finite()) {
+                    v.push(PlanViolation {
+                        code: "E_ASSERT_NON_FINITE",
+                        field: field("max"),
+                        message: "assert bounds must be finite numbers".into(),
+                        severity: Severity::Error,
+                    });
+                }
                 if let (Some(max), Some(min)) = (p.max, p.min) {
                     if max < min {
                         v.push(PlanViolation {
@@ -534,7 +545,26 @@ impl TestPlan {
                     }
                 }
             }
-            ActionName::Report => {}
+            ActionName::Report => {
+                if let Some(stage) = &p.stage {
+                    if stage.is_empty()
+                        || stage.len() > 64
+                        || stage.chars().any(|c| {
+                            c.is_control()
+                                || c.is_whitespace()
+                                || matches!(c, '/' | '\\' | '.' | ':')
+                        })
+                    {
+                        v.push(PlanViolation {
+                            code: "E_REPORT_STAGE_INVALID",
+                            field: field("stage"),
+                            message: "stage must be a plain name (no path separators or dots)"
+                                .into(),
+                            severity: Severity::Error,
+                        });
+                    }
+                }
+            }
         }
     }
 }
@@ -691,6 +721,12 @@ pub fn judge_assert(
         .collect();
     if values.is_empty() {
         judgement.reason = format!("metric absent in {} matched snapshot(s)", matched.len());
+        return judgement;
+    }
+    // Missing/garbage data must never PASS: a NaN or infinity sample
+    // would be silently ignored by f64::max/min, so make it inconclusive.
+    if values.iter().any(|v| !v.is_finite()) {
+        judgement.reason = "non-finite metric sample; cannot judge".into();
         return judgement;
     }
     // Worst case decides: any violating snapshot is a FAIL (a cap holds for
@@ -910,6 +946,24 @@ params = { stage = "levels" }
         let plan =
             parse_plan("[meta]\nname=\"x\"\n\n[[steps]]\nid=\"a\"\naction=\"hold\"\n").unwrap();
         assert_eq!(plan.validate()[0].code, "E_SECS_REQUIRED");
+    }
+
+    #[test]
+    fn non_finite_durations_and_report_stage_escapes_are_rejected() {
+        let plan = parse_plan(
+            "[meta]\nname=\"x\"\n\n[[steps]]\nid=\"a\"\naction=\"hold\"\nparams = { secs = inf }\n",
+        )
+        .unwrap();
+        assert!(plan.validate().iter().any(|v| v.code == "E_SECS_REQUIRED"));
+
+        let plan = parse_plan(
+            "[meta]\nname=\"x\"\n\n[[steps]]\nid=\"r\"\naction=\"report\"\nparams = { stage = \"../../outside\" }\n",
+        )
+        .unwrap();
+        assert!(plan
+            .validate()
+            .iter()
+            .any(|v| v.code == "E_REPORT_STAGE_INVALID"));
     }
 
     #[test]

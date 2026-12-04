@@ -117,7 +117,15 @@ impl BackendStateMachine {
         Self::with_options(backend_id, StateMachineOptions::default())
     }
 
-    pub fn with_options(backend_id: impl Into<BackendId>, options: StateMachineOptions) -> Self {
+    pub fn with_options(
+        backend_id: impl Into<BackendId>,
+        mut options: StateMachineOptions,
+    ) -> Self {
+        // Zero history would make the first transition remove from an
+        // empty vector; one record is the smallest meaningful history.
+        if options.max_history == Some(0) {
+            options.max_history = Some(1);
+        }
         Self {
             backend_id: backend_id.into(),
             swell_id: SwellId(String::new()),

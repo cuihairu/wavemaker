@@ -26,8 +26,11 @@ pub struct WorkerOptions {
     pub adapter_version: String,
     pub runtime_version: String,
     /// Requested heartbeat period; the controller's granted interval from
-    /// registration wins if smaller.
+    /// registration wins if smaller. Must be non-zero.
     pub heartbeat_interval_ms: u64,
+    /// Optional bearer token matching the controller's
+    /// `WM_CONTROLLER_AUTH_TOKEN`. Required for non-loopback controllers.
+    pub auth_token: Option<String>,
 }
 
 impl Default for WorkerOptions {
@@ -39,6 +42,7 @@ impl Default for WorkerOptions {
             adapter_version: env!("CARGO_PKG_VERSION").into(),
             runtime_version: env!("CARGO_PKG_VERSION").into(),
             heartbeat_interval_ms: 5000,
+            auth_token: None,
         }
     }
 }
@@ -49,12 +53,29 @@ pub struct WorkerSession {
     worker_id: String,
     generation: u64,
     interval: Duration,
+    options: WorkerOptions,
 }
 
 impl WorkerSession {
+    fn authenticated<T>(&self, message: T) -> tonic::Request<T> {
+        let mut request = tonic::Request::new(message);
+        if let Some(token) = &self.options.auth_token {
+            request.metadata_mut().insert(
+                "authorization",
+                format!("Bearer {token}")
+                    .parse()
+                    .expect("bearer token is valid metadata"),
+            );
+        }
+        request
+    }
+
     /// Connect and register; refuses to start on protocol-version mismatch
     /// or registration failure (WM-0013 §2.3: no silent degradation).
     pub async fn connect(options: &WorkerOptions) -> anyhow::Result<Self> {
+        if options.heartbeat_interval_ms == 0 {
+            bail!("heartbeat_interval_ms must be greater than zero");
+        }
         let client = ControlServiceClient::connect(options.controller_endpoint.clone())
             .await
             .with_context(|| {
@@ -65,16 +86,22 @@ impl WorkerSession {
             })?;
 
         let mut client = client;
-        let resp = client
-            .register_worker(RegisterWorkerRequest {
-                worker_id: options.worker_id.clone(),
-                protocol_version: PROTOCOL_VERSION,
-                adapter_version: options.adapter_version.clone(),
-                runtime_version: options.runtime_version.clone(),
-                capabilities: options.capabilities.clone(),
-            })
-            .await?
-            .into_inner();
+        let mut request = tonic::Request::new(RegisterWorkerRequest {
+            worker_id: options.worker_id.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            adapter_version: options.adapter_version.clone(),
+            runtime_version: options.runtime_version.clone(),
+            capabilities: options.capabilities.clone(),
+        });
+        if let Some(token) = &options.auth_token {
+            request.metadata_mut().insert(
+                "authorization",
+                format!("Bearer {token}")
+                    .parse()
+                    .expect("bearer token is valid metadata"),
+            );
+        }
+        let resp = client.register_worker(request).await?.into_inner();
 
         let result = resp
             .result
@@ -89,6 +116,9 @@ impl WorkerSession {
         }
 
         let granted = u64::from(resp.heartbeat_interval_ms).min(options.heartbeat_interval_ms);
+        if granted == 0 {
+            bail!("controller granted a zero heartbeat interval; refusing to busy-loop");
+        }
         tracing::info!(
             worker_id = %options.worker_id,
             generation = resp.generation,
@@ -101,6 +131,7 @@ impl WorkerSession {
             worker_id: options.worker_id.clone(),
             generation: resp.generation,
             interval: Duration::from_millis(granted),
+            options: options.clone(),
         })
     }
 
@@ -115,15 +146,12 @@ impl WorkerSession {
     /// Send one heartbeat. Returns false when the controller no longer
     /// accepts this worker (lease expired / stale generation).
     pub async fn heartbeat(&mut self, load: WorkerLoad) -> anyhow::Result<bool> {
-        let resp = self
-            .client
-            .heartbeat(HeartbeatRequest {
-                worker_id: self.worker_id.clone(),
-                generation: self.generation,
-                load: Some(load),
-            })
-            .await?
-            .into_inner();
+        let request = self.authenticated(HeartbeatRequest {
+            worker_id: self.worker_id.clone(),
+            generation: self.generation,
+            load: Some(load),
+        });
+        let resp = self.client.heartbeat(request).await?.into_inner();
         let result = resp.result.context("heartbeat response missing result")?;
         if result.code() != ErrorCode::Ok && result.code() != ErrorCode::NotFound {
             tracing::warn!(
@@ -137,18 +165,54 @@ impl WorkerSession {
 }
 
 /// Run the heartbeat loop until `shutdown` flips to true (WM-0105 stub).
+async fn backoff(shutdown: &mut watch::Receiver<bool>, failures: u32) {
+    let ms = (50u64 << failures.min(6)).min(5_000);
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_millis(ms)) => {}
+        _ = shutdown.changed() => {}
+    }
+}
+
+/// Run the heartbeat loop until `shutdown` flips to true. Transient
+/// transport errors are retried with bounded backoff instead of killing
+/// the worker; a rejected heartbeat (controller restart or stale
+/// generation) triggers a fresh registration with a new generation.
 pub async fn run(
     options: WorkerOptions,
     mut shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let worker_id = options.worker_id.clone();
     let mut session = WorkerSession::connect(&options).await?;
+    let mut failures = 0u32;
     loop {
         tokio::select! {
             _ = tokio::time::sleep(session.interval()) => {
-                let accepted = session.heartbeat(WorkerLoad::default()).await?;
-                if !accepted {
-                    tracing::warn!("heartbeat not accepted; controller may have dropped the lease");
+                match session.heartbeat(WorkerLoad::default()).await {
+                    Ok(true) => {
+                        if failures > 0 {
+                            tracing::info!(worker_id, "heartbeat accepted again");
+                            failures = 0;
+                        }
+                    }
+                    Ok(false) => {
+                        tracing::warn!(worker_id, "heartbeat rejected; re-registering");
+                        failures += 1;
+                        match WorkerSession::connect(&options).await {
+                            Ok(reconnected) => {
+                                session = reconnected;
+                                failures = 0;
+                            }
+                            Err(err) => {
+                                tracing::warn!(worker_id, %err, "re-registration failed; retrying");
+                                backoff(&mut shutdown, failures).await;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(worker_id, %err, "heartbeat transport failed; retrying");
+                        failures += 1;
+                        backoff(&mut shutdown, failures).await;
+                    }
                 }
             }
             _ = shutdown.changed() => {
@@ -181,6 +245,7 @@ mod tests {
         #[derive(Default)]
         pub struct Registry {
             pub registered: Mutex<Vec<String>>,
+            pub heartbeats: std::sync::atomic::AtomicUsize,
         }
 
         pub struct TestControl {
@@ -231,6 +296,9 @@ mod tests {
                 &self,
                 _request: Request<HeartbeatRequest>,
             ) -> Result<Response<HeartbeatResponse>, Status> {
+                self.registry
+                    .heartbeats
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(Response::new(HeartbeatResponse {
                     result: Some(ok(1)),
                     accepted: true,
@@ -270,6 +338,13 @@ mod tests {
             .lock()
             .unwrap()
             .contains(&"worker-test".to_string()));
+        assert!(
+            registry
+                .heartbeats
+                .load(std::sync::atomic::Ordering::SeqCst)
+                > 0,
+            "the heartbeat loop must actually reach the controller"
+        );
         server_handle.abort();
     }
 

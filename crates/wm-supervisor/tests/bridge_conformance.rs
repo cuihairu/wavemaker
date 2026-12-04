@@ -52,7 +52,7 @@ impl Wire {
 
     fn send(&mut self, message: &Value) {
         let payload = serde_json::to_vec(message).unwrap();
-        let frame = self.encoder.encode_frame(&payload);
+        let frame = self.encoder.encode_frame(&payload).unwrap();
         self.stream.write_all(&frame).unwrap();
         self.stream.flush().unwrap();
     }

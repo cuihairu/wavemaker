@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { fetchStatus, deriveSwells, formatStates, stateTone, isTauriShell } from '../api.js'
 import SeaBand from '../components/SeaBand.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const inShell = isTauriShell()
 
 const swells = ref(null)
@@ -122,7 +122,7 @@ function sparkPath(swell) {
           <td class="num"><span class="unwired" :title="t('swells.tooltipRps')">—</span></td>
           <td class="num"><span class="unwired" :title="t('swells.tooltipP99')">—</span></td>
           <td class="num"><span class="unwired" :title="t('swells.tooltipErrors')">—</span></td>
-          <td class="num">{{ new Date(swell.created_at_min * 1000).toLocaleString() }}</td>
+          <td class="num">{{ new Date(swell.created_at_min * 1000).toLocaleString(locale.value) }}</td>
         </tr>
       </tbody>
     </table>

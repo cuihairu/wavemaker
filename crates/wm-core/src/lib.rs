@@ -36,7 +36,7 @@ impl Generation {
     pub const INITIAL: Generation = Generation(1);
 
     pub fn next(self) -> Generation {
-        Generation(self.0 + 1)
+        Generation(self.0.saturating_add(1))
     }
 }
 
@@ -113,6 +113,11 @@ mod tests {
         let g = Generation::INITIAL;
         assert_eq!(g.next(), Generation(2));
         assert!(g.next() > g);
+    }
+
+    #[test]
+    fn generation_next_saturates_at_max() {
+        assert_eq!(Generation(u64::MAX).next(), Generation(u64::MAX));
     }
 
     #[test]

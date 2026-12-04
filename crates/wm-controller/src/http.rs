@@ -3,8 +3,10 @@
 
 use crate::state::{ControllerState, RunEntry};
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Request, State},
+    http::{header::AUTHORIZATION, StatusCode},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
     Json, Router,
 };
@@ -43,14 +45,65 @@ pub struct CreateRunRequest {
     pub spectrum_path: String,
 }
 
+/// Bearer token shared with the gRPC interceptor. `None` is only valid
+/// for a loopback-bound controller (enforced by `ControllerConfig`).
+#[derive(Clone, Default)]
+pub struct HttpAuth {
+    pub token: Option<String>,
+}
+
+async fn require_token(
+    State(auth): State<Arc<HttpAuth>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let Some(expected) = &auth.token else {
+        return Ok(next.run(request).await);
+    };
+    let expected = format!("Bearer {expected}");
+    let provided = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if provided == Some(expected.as_str()) {
+        Ok(next.run(request).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+/// Test/dev router without authentication.
 pub fn router(state: Arc<ControllerState>) -> Router {
-    Router::new()
-        .route("/healthz", get(healthz))
-        .route("/api/v1/status", get(status))
+    router_with_auth(state, Arc::new(HttpAuth::default()))
+}
+
+/// Production router: read-only health/status stay open; every mutating
+/// endpoint requires the configured bearer token when one is set.
+pub fn router_with_auth(state: Arc<ControllerState>, auth: Arc<HttpAuth>) -> Router {
+    let protected = Router::new()
         .route("/api/v1/runs", post(create_run))
         .route("/api/v1/runs/{run_id}", get(get_run))
         .route("/api/v1/runs/{run_id}/stop", post(stop_run))
+        .layer(middleware::from_fn_with_state(auth, require_token));
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api/v1/status", get(status))
+        .merge(protected)
         .with_state(state)
+}
+
+/// Identifiers are used in log lines and run paths: reject separators,
+/// control characters and unbounded input before they reach either.
+fn valid_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+fn valid_spectrum_path(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 1024 && value.chars().all(|c| !c.is_control())
 }
 
 async fn healthz() -> &'static str {
@@ -83,21 +136,36 @@ async fn status(State(state): State<Arc<ControllerState>>) -> Json<StatusRespons
 async fn create_run(
     State(state): State<Arc<ControllerState>>,
     Json(req): Json<CreateRunRequest>,
-) -> (StatusCode, Json<RunEntry>) {
+) -> Result<(StatusCode, Json<RunEntry>), StatusCode> {
+    if req
+        .swell_id
+        .as_deref()
+        .map(|id| !valid_segment(id))
+        .unwrap_or(false)
+        || !valid_spectrum_path(&req.spectrum_path)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let entry = state.create_run(req.swell_id, req.spectrum_path);
+    state
+        .persist()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tracing::info!(
         run_id = %entry.run_id,
         swell_id = %entry.swell_id,
         spectrum_path = %entry.spectrum_path,
         "run created"
     );
-    (StatusCode::CREATED, Json(entry))
+    Ok((StatusCode::CREATED, Json(entry)))
 }
 
 async fn get_run(
     State(state): State<Arc<ControllerState>>,
     Path(run_id): Path<String>,
 ) -> Result<Json<RunEntry>, StatusCode> {
+    if !valid_segment(&run_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     state.run(&run_id).map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -105,7 +173,13 @@ async fn stop_run(
     State(state): State<Arc<ControllerState>>,
     Path(run_id): Path<String>,
 ) -> Result<(StatusCode, Json<RunEntry>), StatusCode> {
+    if !valid_segment(&run_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let entry = state.stop_run(&run_id).ok_or(StatusCode::NOT_FOUND)?;
+    state
+        .persist()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tracing::info!(run_id = %entry.run_id, "run stopped");
     Ok((StatusCode::OK, Json(entry)))
 }
@@ -286,6 +360,87 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn bearer_token_guards_mutations_but_not_healthz() {
+        let state = Arc::new(ControllerState::new(5000));
+        let auth = Arc::new(HttpAuth {
+            token: Some("secret".into()),
+        });
+        let app = router_with_auth(Arc::clone(&state), Arc::clone(&auth));
+        let unauthorized = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs")
+                    .header("content-type", "application/json")
+                    .body(json_body(&CreateRunRequest::default()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let app = router_with_auth(Arc::clone(&state), auth);
+        let authorized = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer secret")
+                    .body(json_body(&CreateRunRequest {
+                        spectrum_path: "spectrum.yaml".into(),
+                        ..CreateRunRequest::default()
+                    }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authorized.status(), StatusCode::CREATED);
+
+        let app = router(state);
+        let health = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn malformed_ids_and_paths_are_rejected() {
+        let app = router(Arc::new(ControllerState::new(5000)));
+        let bad = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/runs")
+                    .header("content-type", "application/json")
+                    .body(json_body(&CreateRunRequest {
+                        swell_id: Some("../escape".into()),
+                        spectrum_path: "spectrum.yaml".into(),
+                    }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let bad_path = router(Arc::new(ControllerState::new(5000)))
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/runs/%2e%2e%2fsecret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_path.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

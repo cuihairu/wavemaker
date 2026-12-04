@@ -61,6 +61,9 @@ pub enum AggregationIssue {
         backend_id: String,
         workers: Vec<String>,
     },
+    /// Workers reported incompatible HDR parameters; the backend has no
+    /// honest aggregate histogram and the data-quality issue is visible.
+    HistogramParameterMismatch { backend_id: String, detail: String },
 }
 
 /// Per-Backend aggregate: summed counts, union window, per-Worker
@@ -98,8 +101,10 @@ impl BackendAggregate {
                 Some(target) => {
                     let mut incoming = histogram.clone();
                     incoming.merge_from(target).map_err(|error| match error {
-                        wm_core::hdr::HdrError::ParameterMismatch { .. } => {
-                            AggregationError::NothingToMerge
+                        wm_core::hdr::HdrError::ParameterMismatch { expected, got } => {
+                            AggregationError::HistogramParameters(format!(
+                                "expected {expected}, got {got}"
+                            ))
                         }
                         other => AggregationError::Hdr(other.to_string()),
                     })?;
@@ -151,6 +156,8 @@ pub enum AggregationError {
     InvertedWindow(String),
     #[error("nothing to merge: the aggregate carries no histograms")]
     NothingToMerge,
+    #[error("histogram parameters differ: {0}")]
+    HistogramParameters(String),
     #[error("histogram merge failed: {0}")]
     Hdr(String),
 }

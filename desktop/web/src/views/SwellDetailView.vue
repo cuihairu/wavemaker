@@ -4,9 +4,11 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { fetchStatus, stateTone } from '../api.js'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
-const swellId = decodeURIComponent(route.params.swellId)
+// vue-router has already decoded the path parameter; decoding again
+// throws URIError for ids containing a literal percent sign.
+const swellId = String(route.params.swellId ?? '')
 const runs = ref(null)
 const error = ref('')
 
@@ -43,7 +45,7 @@ onMounted(async () => {
             <span class="pill" :class="`pill--${stateTone(run.state)}`">{{ run.state }}</span>
           </td>
           <td>{{ run.spectrum_path }}</td>
-          <td>{{ new Date(run.created_at * 1000).toLocaleString() }}</td>
+          <td>{{ new Date(run.created_at * 1000).toLocaleString(locale.value) }}</td>
         </tr>
       </tbody>
     </table>

@@ -174,6 +174,9 @@ impl TimelineSpan {
 /// The window where ALL spans overlap — the only range a unified
 /// Generator/Server/planned-load timeline can honestly cover.
 pub fn common_window(spans: &[TimelineSpan]) -> Option<TimelineSpan> {
+    if spans.is_empty() {
+        return None;
+    }
     let mut start = i64::MIN;
     let mut end = i64::MAX;
     for span in spans {

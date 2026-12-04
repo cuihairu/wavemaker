@@ -183,7 +183,9 @@ impl WindowContext {
 /// The one action in the contract: Execute(name, params, window_context)
 /// -> AssertionResult. In-process seam; the process-boundary transport is
 /// WM-0703's freeze.
-pub trait AssertionProviderContract {
+/// Providers execute on a timeout-guarded worker thread, so the contract
+/// requires thread-safe, owned implementations.
+pub trait AssertionProviderContract: Send + Sync + 'static {
     fn execute(
         &self,
         name: &str,

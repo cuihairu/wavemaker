@@ -77,16 +77,6 @@ pub enum MixedReportError {
     MergeFailed(String),
 }
 
-fn merged_or_none(aggregate: &BackendAggregate) -> Result<Option<Histogram>, MixedReportError> {
-    match aggregate.merged_histogram() {
-        Ok(histogram) => Ok(Some(histogram)),
-        // No histograms on this backend is honest absence, not a report
-        // of a nonexistent percentile.
-        Err(AggregationError::NothingToMerge) => Ok(None),
-        Err(other) => Err(MixedReportError::MergeFailed(other.to_string())),
-    }
-}
-
 /// Fold a swell's per-backend aggregation into a mixed-kind report.
 /// `fleet` names every backend available to the swell and its kind —
 /// the report attributes each aggregate through it.
@@ -103,8 +93,13 @@ pub fn build_mixed_swell_report(
         .map(|backend| (backend.backend_id.as_str(), backend.kind))
         .collect();
 
+    let MetricsAggregation {
+        per_backend,
+        unbound_workers: _,
+        mut issues,
+    } = aggregation;
     let mut groups: BTreeMap<u8, KindGroupReport> = BTreeMap::new();
-    for aggregate in aggregation.per_backend {
+    for aggregate in per_backend {
         let kind = *kind_of
             .get(aggregate.backend_id.as_str())
             .ok_or_else(|| MixedReportError::UnknownBackend(aggregate.backend_id.clone()))?;
@@ -122,10 +117,17 @@ pub fn build_mixed_swell_report(
         group
             .active_connections_per_worker
             .extend(aggregate.active_connections_per_worker.iter().cloned());
-        if let Some(histogram) = merged_or_none(&aggregate)? {
-            group
+        match aggregate.merged_histogram() {
+            Ok(histogram) => group
                 .merged_histograms_per_backend
-                .push((aggregate.backend_id.clone(), histogram));
+                .push((aggregate.backend_id.clone(), histogram)),
+            // No histograms is honest absence; incompatible parameters are
+            // a data-quality issue, not a successful empty merge.
+            Err(AggregationError::NothingToMerge) => {}
+            Err(other) => issues.push(AggregationIssue::HistogramParameterMismatch {
+                backend_id: aggregate.backend_id.clone(),
+                detail: other.to_string(),
+            }),
         }
         group.backends.push(aggregate);
     }
@@ -144,7 +146,7 @@ pub fn build_mixed_swell_report(
         groups,
         arrivals_total,
         rejected_total,
-        issues: aggregation.issues,
+        issues,
     })
 }
 

@@ -25,13 +25,21 @@ use wm_protocol::backend::v1::{
 use wm_protocol::common::v1::{ErrorCode, OperationResult};
 use wm_protocol::PROTOCOL_VERSION;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum OperationKind {
+    Start,
+    Stop,
+}
+
 /// Mutable backend core guarded by the service.
 struct BackendCore {
     machine: BackendStateMachine,
     /// Digest of the currently accepted plan (idempotency key).
     plan_digest: Option<String>,
-    /// operation_ids already completed, for idempotent replays.
-    completed_operations: Vec<String>,
+    /// (operation kind, operation_id) already completed. Start and stop
+    /// share neither a state machine nor an id namespace: a controller
+    /// retrying a start id must never be treated as a completed stop.
+    completed_operations: std::collections::HashSet<(OperationKind, String)>,
 }
 
 /// Native execution backend service. Phase 1 advertises the `native`
@@ -94,7 +102,7 @@ impl NativeBackendService {
             core: Mutex::new(BackendCore {
                 machine: BackendStateMachine::new("native-backend"),
                 plan_digest: None,
-                completed_operations: Vec::new(),
+                completed_operations: std::collections::HashSet::new(),
             }),
             capabilities,
         }
@@ -219,12 +227,30 @@ impl BackendService for NativeBackendService {
         }
         let generation = current;
 
-        // Idempotent replay: the same digest while already accepted is OK.
-        if core.plan_digest.as_deref() == Some(req.plan_digest.as_str())
-            && core.machine.state() == BackendState::PlanAccepted
-        {
+        // Idempotent replay: a fully accepted plan is a no-op; a plan that
+        // stopped after `Initialized` can resume at the next edge instead of
+        // being permanently poisoned by the same digest.
+        let same_digest = core.plan_digest.as_deref() == Some(req.plan_digest.as_str());
+        if same_digest && core.machine.state() == BackendState::PlanAccepted {
             return Ok(Response::new(ApplyPlanResponse {
                 result: Some(result_ok(generation)),
+            }));
+        }
+        if same_digest && core.machine.state() == BackendState::Initialized {
+            let g = core.machine.generation();
+            if let Err(e) = core.machine.transition(
+                g,
+                BackendState::PlanAccepted,
+                "plan_accepted",
+                &req.plan_digest,
+            ) {
+                let g = core.machine.generation();
+                return Ok(Response::new(ApplyPlanResponse {
+                    result: Some(state_error_to_result(&e, g)),
+                }));
+            }
+            return Ok(Response::new(ApplyPlanResponse {
+                result: Some(result_ok(g)),
             }));
         }
 
@@ -264,6 +290,9 @@ impl BackendService for NativeBackendService {
                     result: Some(state_error_to_result(&e, g)),
                 }));
             }
+            // Record the digest after each edge so a partial application can
+            // be resumed by an identical retry rather than rejected forever.
+            core.plan_digest = Some(req.plan_digest.clone());
         }
 
         core.plan_digest = Some(req.plan_digest);
@@ -303,8 +332,7 @@ impl BackendService for NativeBackendService {
         // Idempotent replay of a completed start.
         if core
             .completed_operations
-            .iter()
-            .any(|op| op == &req.operation_id)
+            .contains(&(OperationKind::Start, req.operation_id.clone()))
         {
             let g = core.machine.generation();
             return Ok(Response::new(StartResponse {
@@ -324,7 +352,8 @@ impl BackendService for NativeBackendService {
             }));
         }
 
-        core.completed_operations.push(req.operation_id.clone());
+        core.completed_operations
+            .insert((OperationKind::Start, req.operation_id.clone()));
         tracing::info!(swell_id = %req.swell_id, operation_id = %req.operation_id, "backend started");
 
         let g = core.machine.generation();
@@ -355,8 +384,7 @@ impl BackendService for NativeBackendService {
         // Idempotent replay of a completed stop.
         if core
             .completed_operations
-            .iter()
-            .any(|op| op == &req.operation_id)
+            .contains(&(OperationKind::Stop, req.operation_id.clone()))
         {
             let g = core.machine.generation();
             return Ok(Response::new(StopResponse {
@@ -410,7 +438,8 @@ impl BackendService for NativeBackendService {
             }));
         }
 
-        core.completed_operations.push(req.operation_id.clone());
+        core.completed_operations
+            .insert((OperationKind::Stop, req.operation_id.clone()));
         tracing::info!(
             swell_id = %req.swell_id,
             operation_id = %req.operation_id,
@@ -488,6 +517,48 @@ mod tests {
         assert_eq!(svc.snapshot().0, BackendState::PlanAccepted);
     }
 
+    #[tokio::test]
+    async fn apply_plan_resumes_after_a_partial_application() {
+        let svc = NativeBackendService::new(vec!["native".into()]);
+        svc.handshake(Request::new(HandshakeRequest {
+            protocol_version: wm_protocol::PROTOCOL_VERSION,
+            backend_id: "backend-1".into(),
+            adapter_version: "0.1".into(),
+            engine_version: "native".into(),
+        }))
+        .await
+        .unwrap();
+
+        {
+            let mut core = svc.core.lock().unwrap();
+            core.machine.bind_swell(SwellId("swell-resume".into()));
+            let g = core.machine.generation();
+            core.machine
+                .transition(
+                    g,
+                    BackendState::Initialized,
+                    "backend_initialized",
+                    "sha256:plan-resume",
+                )
+                .unwrap();
+            core.plan_digest = Some("sha256:plan-resume".into());
+        }
+
+        let generation = svc.snapshot().1;
+        let resp = svc
+            .apply_plan(Request::new(ApplyPlanRequest {
+                swell_id: "swell-resume".into(),
+                generation: generation.0,
+                plan_digest: "sha256:plan-resume".into(),
+                plan_payload: vec![],
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(resp.result.unwrap().code(), ErrorCode::Ok);
+        assert_eq!(svc.snapshot().0, BackendState::PlanAccepted);
+    }
+
     /// A rejected ApplyPlan must not touch the swell binding: the request
     /// below fails the state check (PlanAccepted has no edge back to
     /// Initialized), so the machine stays bound to swell-a and every later
@@ -549,5 +620,54 @@ mod tests {
             SwellId("swell-a".into()),
             "refused plan must not steal the binding"
         );
+    }
+
+    #[tokio::test]
+    async fn start_and_stop_have_separate_idempotency_namespaces() {
+        let svc = NativeBackendService::new(vec!["native".into()]);
+        svc.handshake(Request::new(HandshakeRequest {
+            protocol_version: wm_protocol::PROTOCOL_VERSION,
+            backend_id: "backend-1".into(),
+            adapter_version: "0.1".into(),
+            engine_version: "native".into(),
+        }))
+        .await
+        .unwrap();
+        svc.apply_plan(Request::new(ApplyPlanRequest {
+            swell_id: "swell-1".into(),
+            generation: 1,
+            plan_digest: "sha256:plan-a".into(),
+            plan_payload: vec![],
+        }))
+        .await
+        .unwrap();
+        let generation = svc.snapshot().1 .0;
+        let operation_id = "shared-op-id";
+        let started = svc
+            .start(Request::new(StartRequest {
+                swell_id: "swell-1".into(),
+                generation,
+                operation_id: operation_id.into(),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(started.result.unwrap().code(), ErrorCode::Ok);
+        assert_eq!(svc.snapshot().0, BackendState::Running);
+
+        // Reusing the START id for STOP must execute the stop, not be
+        // swallowed as an idempotent replay.
+        let stopped = svc
+            .stop(Request::new(StopRequest {
+                swell_id: "swell-1".into(),
+                generation,
+                operation_id: operation_id.into(),
+                grace_period_ms: 0,
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(stopped.result.unwrap().code(), ErrorCode::Ok);
+        assert_eq!(svc.snapshot().0, BackendState::Stopped);
     }
 }

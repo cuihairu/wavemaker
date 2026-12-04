@@ -98,9 +98,9 @@ async function onDelete(username) {
         <thead>
           <tr>
             <th>{{ t('users.colAction') }}</th>
-            <th>viewer</th>
-            <th>operator</th>
-            <th>admin</th>
+            <th>{{ t('users.roleViewer') }}</th>
+            <th>{{ t('users.roleOperator') }}</th>
+            <th>{{ t('users.roleAdmin') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -137,9 +137,9 @@ async function onDelete(username) {
                 :data-test="`role-select-${u.username}`"
                 @change="onRole(u.username, $event.target.value)"
               >
-                <option value="viewer">viewer</option>
-                <option value="operator">operator</option>
-                <option value="admin">admin</option>
+                <option value="viewer">{{ t('users.roleViewer') }}</option>
+                <option value="operator">{{ t('users.roleOperator') }}</option>
+                <option value="admin">{{ t('users.roleAdmin') }}</option>
               </select>
             </td>
             <td>

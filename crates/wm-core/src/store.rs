@@ -222,6 +222,7 @@ impl SwellStore {
         swell_id: &str,
         assertion_name: &str,
     ) -> Result<PathBuf, StoreError> {
+        validate_segment(swell_id)?;
         validate_segment(assertion_name)?;
         let dir = self
             .swell_dir(swell_id)
@@ -308,6 +309,20 @@ mod tests {
             created_at_unix_ms: now_unix_ms(),
             updated_at_unix_ms: now_unix_ms(),
         }
+    }
+
+    #[test]
+    fn evidence_dir_rejects_an_escaping_swell_id() {
+        let (_d, store) = store();
+        assert!(matches!(
+            store.evidence_dir("../outside", "audit"),
+            Err(StoreError::InvalidSegment(_))
+        ));
+        assert!(matches!(
+            store.evidence_dir("sw-1", "../outside"),
+            Err(StoreError::InvalidSegment(_))
+        ));
+        assert!(store.evidence_dir("sw-1", "audit").is_ok());
     }
 
     #[test]

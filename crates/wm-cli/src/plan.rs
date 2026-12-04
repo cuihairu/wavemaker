@@ -116,7 +116,14 @@ pub fn prepare_injection(
         .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let dest = dir.join("spectrum.effective.yaml");
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dest = dir.join(format!(
+        "spectrum.effective.{}.{}.yaml",
+        std::process::id(),
+        seq
+    ));
     std::fs::write(&dest, &effective)
         .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
     Ok(PreparedSpectrum {

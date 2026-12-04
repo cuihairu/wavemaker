@@ -179,7 +179,9 @@ impl TestIo for StubIo {
         let real = secs.max(0.0) * self.time_scale;
         self.real_sleep_ms += (real * 1000.0) as u64;
         if real > 0.0 {
-            std::thread::sleep(Duration::from_secs_f64(real));
+            std::thread::sleep(
+                Duration::try_from_secs_f64(real).unwrap_or(Duration::from_secs(86_400)),
+            );
         }
         if let Some(sim) = &mut self.sim {
             sim.advance_secs(secs);

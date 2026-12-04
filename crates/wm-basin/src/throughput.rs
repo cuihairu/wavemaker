@@ -180,7 +180,7 @@ impl ThroughputSeries {
             return Err(ThroughputError::NotEnoughSamples("series".into()));
         }
         let mut rates: Vec<f64> = self.points.iter().map(|point| point.per_second).collect();
-        rates.sort_by(|a, b| a.partial_cmp(b).expect("rates are finite"));
+        rates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         Ok(ThroughputSummary {
             peak_per_second: *rates.last().expect("non-empty"),
             p50_per_second: nearest_rank(&rates, 50.0),

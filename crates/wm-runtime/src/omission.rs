@@ -21,9 +21,13 @@ pub fn record_with_expected_interval(rec: &mut HistogramRecorder, value_ns: u64,
         return;
     }
     let mut missing = value_ns - interval_ns;
-    while missing >= interval_ns {
+    // Pathological value/interval ratios must not hang the worker.
+    const MAX_BACKFILL: u32 = 100_000;
+    let mut filled = 0u32;
+    while missing >= interval_ns && filled < MAX_BACKFILL {
         rec.record(missing);
         missing -= interval_ns;
+        filled += 1;
     }
 }
 

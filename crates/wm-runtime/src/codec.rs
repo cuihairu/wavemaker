@@ -34,6 +34,9 @@ pub enum CodecError {
     Framing(#[from] FramingError),
 }
 
+/// One decoded frame: either a typed message or a frame-local error.
+pub type DecodedFrame = Result<(u32, Vec<u8>), CodecError>;
+
 /// Encode/decode typed `(id, payload)` messages over length-prefixed framing.
 #[derive(Debug, Clone)]
 pub struct Codec<S: MessageSchema> {
@@ -57,22 +60,28 @@ impl<S: MessageSchema> Codec<S> {
         let mut frame = Vec::with_capacity(4 + payload.len());
         frame.extend_from_slice(&id.to_be_bytes());
         frame.extend_from_slice(payload);
-        Ok(self.framing.encode_frame(&frame))
+        Ok(self.framing.encode_frame(&frame)?)
     }
 
-    /// Feed stream bytes; return every complete `(id, payload)` message.
-    /// Frames with unknown ids are rejected with [`CodecError::UnknownId`].
-    pub fn decode(&mut self, data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, CodecError> {
-        let mut out = Vec::new();
-        for frame in self.framing.feed(data)? {
+    /// Feed stream bytes; return every complete frame's result in order.
+    ///
+    /// The outer `Err` is reserved for stream-level framing failures. A bad
+    /// individual frame is reported as an inner `Err` so that good frames in
+    /// the same batch are never discarded by a later bad one.
+    pub fn decode(&mut self, data: &[u8]) -> Result<Vec<DecodedFrame>, CodecError> {
+        let frames = self.framing.feed(data)?;
+        let mut out = Vec::with_capacity(frames.len());
+        for frame in frames {
             if frame.len() < 4 {
-                return Err(CodecError::ShortFrame);
+                out.push(Err(CodecError::ShortFrame));
+                continue;
             }
             let id = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
             if !S::is_known(id) {
-                return Err(CodecError::UnknownId(id));
+                out.push(Err(CodecError::UnknownId(id)));
+                continue;
             }
-            out.push((id, frame[4..].to_vec()));
+            out.push(Ok((id, frame[4..].to_vec())));
         }
         Ok(out)
     }
@@ -114,11 +123,20 @@ impl MessageSchema for TestSchema {
 mod tests {
     use super::*;
 
+    fn decode_ok(codec: &mut Codec<TestSchema>, data: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        codec
+            .decode(data)
+            .unwrap()
+            .into_iter()
+            .map(|result| result.unwrap())
+            .collect()
+    }
+
     #[test]
     fn encode_decode_round_trip() {
         let mut codec = Codec::<TestSchema>::new(1024);
         let wire = codec.encode(TestMessage::Login.id(), b"user123").unwrap();
-        assert_eq!(codec.decode(&wire).unwrap(), vec![(3, b"user123".to_vec())]);
+        assert_eq!(decode_ok(&mut codec, &wire), vec![(3, b"user123".to_vec())]);
     }
 
     #[test]
@@ -136,7 +154,7 @@ mod tests {
         wire.extend(codec.encode(TestMessage::Pong.id(), b"b").unwrap());
         wire.extend(codec.encode(TestMessage::Logout.id(), b"c").unwrap());
         assert_eq!(
-            codec.decode(&wire).unwrap(),
+            decode_ok(&mut codec, &wire),
             vec![(1, b"a".to_vec()), (2, b"b".to_vec()), (4, b"c".to_vec())]
         );
     }
@@ -157,7 +175,10 @@ mod tests {
         bad[5] = 0;
         bad[6] = 0;
         bad[7] = 99;
-        assert_eq!(codec.decode(&bad), Err(CodecError::UnknownId(99)));
+        assert_eq!(
+            codec.decode(&bad).unwrap(),
+            vec![Err(CodecError::UnknownId(99))]
+        );
     }
 
     #[test]
@@ -165,18 +186,35 @@ mod tests {
         let mut codec = Codec::<TestSchema>::new(1024);
         // A complete frame carrying only 2 payload bytes (< id width).
         let wire = [0, 0, 0, 2, 0xAB, 0xCD];
-        assert_eq!(codec.decode(&wire), Err(CodecError::ShortFrame));
+        assert_eq!(
+            codec.decode(&wire).unwrap(),
+            vec![Err(CodecError::ShortFrame)]
+        );
     }
 
     #[test]
     fn partial_feed_buffers_and_buffered_len_reports() {
         let mut codec = Codec::<TestSchema>::new(1024);
         let wire = codec.encode(TestMessage::Ping.id(), b"hello").unwrap();
-        assert!(codec.decode(&wire[..3]).unwrap().is_empty());
+        assert!(decode_ok(&mut codec, &wire[..3]).is_empty());
         assert_eq!(codec.buffered_len(), 3);
-        let msgs = codec.decode(&wire[3..]).unwrap();
+        let msgs = decode_ok(&mut codec, &wire[3..]);
         assert_eq!(msgs, vec![(1, b"hello".to_vec())]);
         assert_eq!(codec.buffered_len(), 0);
+    }
+
+    #[test]
+    fn good_frames_survive_a_later_bad_frame() {
+        let mut codec = Codec::<TestSchema>::new(1024);
+        let mut wire = codec.encode(TestMessage::Ping.id(), b"ok").unwrap();
+        let mut bad = codec.encode(TestMessage::Pong.id(), b"bad").unwrap();
+        bad[7] = 99; // unknown id
+        wire.extend(bad);
+
+        let results = codec.decode(&wire).unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0], Ok((1, b"ok".to_vec())));
+        assert_eq!(results[1], Err(CodecError::UnknownId(99)));
     }
 
     #[test]

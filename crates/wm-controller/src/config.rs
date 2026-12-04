@@ -21,6 +21,14 @@ pub struct ControllerConfig {
     /// Expected worker heartbeat interval in milliseconds (lease basis).
     #[serde(default = "default_heartbeat_interval_ms")]
     pub heartbeat_interval_ms: u32,
+    /// Bearer token for the HTTP and gRPC control surfaces. Required
+    /// whenever either listener binds to a non-loopback address.
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    /// Optional file used to restore controller state on startup and
+    /// persist mutations atomically at runtime.
+    #[serde(default)]
+    pub snapshot_path: Option<std::path::PathBuf>,
 }
 
 fn default_http_addr() -> String {
@@ -41,7 +49,35 @@ impl Default for ControllerConfig {
             http_addr: default_http_addr(),
             grpc_addr: default_grpc_addr(),
             heartbeat_interval_ms: default_heartbeat_interval_ms(),
+            auth_token: None,
+            snapshot_path: None,
         }
+    }
+}
+
+fn is_loopback(addr: &str) -> bool {
+    addr.starts_with("127.")
+        || addr.starts_with("localhost:")
+        || addr.starts_with("[::1]:")
+        || addr.starts_with("::1:")
+}
+
+impl ControllerConfig {
+    /// Fail closed on configurations that would expose an unauthenticated
+    /// control plane, or make workers busy-loop on a zero beat.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.heartbeat_interval_ms == 0 {
+            anyhow::bail!("heartbeat_interval_ms must be greater than zero");
+        }
+        let exposed = [&self.http_addr, &self.grpc_addr]
+            .iter()
+            .any(|addr| !is_loopback(addr));
+        if exposed && self.auth_token.as_deref().unwrap_or("").is_empty() {
+            anyhow::bail!(
+                "non-loopback control plane requires WM_CONTROLLER_AUTH_TOKEN; refusing to start unauthenticated"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -88,5 +124,26 @@ mod tests {
         assert_eq!(cfg.heartbeat_interval_ms, 1000);
         // unset field keeps default
         assert_eq!(cfg.grpc_addr, "127.0.0.1:7601");
+        // Loading is permissive; the startup guard is validate().
+        assert!(cfg.validate().is_err());
+        let authenticated = ControllerConfig {
+            auth_token: Some("a-long-random-token".into()),
+            ..cfg
+        };
+        assert!(authenticated.validate().is_ok());
+    }
+
+    #[test]
+    fn default_loopback_config_is_valid() {
+        ControllerConfig::default().validate().unwrap();
+    }
+
+    #[test]
+    fn zero_heartbeat_interval_is_refused() {
+        let cfg = ControllerConfig {
+            heartbeat_interval_ms: 0,
+            ..ControllerConfig::default()
+        };
+        assert!(cfg.validate().is_err());
     }
 }

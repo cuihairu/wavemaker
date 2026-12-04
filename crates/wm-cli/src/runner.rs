@@ -224,6 +224,16 @@ pub struct LoadHandle {
 }
 
 /// Production backend chosen by [`RunOptions`].
+/// Convert a plan's floating-point seconds without panicking on NaN,
+/// infinity or overflow. Validation rejects such values; this is the
+/// runtime backstop for programmatically constructed plans.
+fn safe_duration(secs: f64) -> Duration {
+    if !secs.is_finite() || secs <= 0.0 {
+        return Duration::ZERO;
+    }
+    Duration::try_from_secs_f64(secs).unwrap_or(Duration::from_secs(86_400))
+}
+
 pub fn production_io(opts: &RunOptions, run_dir: Option<&Path>) -> Box<dyn TestIo> {
     match opts.backend {
         RunBackend::Stub => Box::new(StubIo::new(opts.time_scale, run_dir.map(Path::to_path_buf))),
@@ -254,13 +264,13 @@ impl TestIo for ControllerIo {
     fn sleep_secs(&mut self, secs: f64) {
         // Real waiting: the controller backend does not compress time.
         if secs > 0.0 {
-            std::thread::sleep(Duration::from_secs_f64(secs));
+            std::thread::sleep(safe_duration(secs));
         }
     }
 
     fn probe(&mut self, target: &str, timeout_secs: f64) -> Result<(), String> {
         let resp = ureq::get(target)
-            .timeout(Duration::from_secs_f64(timeout_secs.max(0.1)))
+            .timeout(safe_duration(timeout_secs).max(Duration::from_millis(100)))
             .call();
         match resp {
             Ok(_) => Ok(()),
@@ -303,7 +313,7 @@ impl TestIo for ControllerIo {
                     pass --basin-url or use --backend stub",
         )?;
         let resp = ureq::get(url)
-            .timeout(Duration::from_secs_f64(10.0))
+            .timeout(Duration::from_secs(10))
             .call()
             .map_err(|e| format!("capture source unreachable: {e}"))?;
         let body = resp
@@ -741,8 +751,24 @@ fn exec_step(
                 .unwrap_or_else(|| format!("interim-{report_ordinal}"));
             let mut file = None;
             if let Some(dir) = out_dir {
-                // Interim report: the outcome built so far.
+                // Interim report: the outcome built so far. The stage
+                // name is a plain token (validated in TestPlan::validate),
+                // and an existing file must not be a symlink out of the
+                // run directory.
                 let path = dir.join(format!("report-{stage}.md"));
+                if let Ok(root) = dir.canonicalize() {
+                    if path.exists() {
+                        let resolved = match path.canonicalize() {
+                            Ok(resolved) => resolved,
+                            Err(e) => {
+                                return StepResult::Err(format!("cannot resolve report path: {e}"))
+                            }
+                        };
+                        if !resolved.starts_with(root) {
+                            return StepResult::Err("report path escapes the run directory".into());
+                        }
+                    }
+                }
                 let md = render_report_md(outcome);
                 if let Err(e) = std::fs::write(&path, md) {
                     return StepResult::Err(format!("cannot write {}: {e}", path.display()));

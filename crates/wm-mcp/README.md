@@ -5,13 +5,14 @@ engine to AI agents over stdio, built on the official
 [rmcp](https://crates.io/crates/rmcp) SDK.
 
 ```bash
-cargo run -p wm-mcp
+cargo build -p wm-mcp
+# binary: ./target/debug/wm-mcp
 ```
 
 Point an MCP client at the `wm-mcp` binary over stdio, e.g.:
 
 ```json
-{ "command": "wm-mcp", "args": [] }
+{ "command": "<repo>/target/debug/wm-mcp", "args": [] }
 ```
 
 ## Tools

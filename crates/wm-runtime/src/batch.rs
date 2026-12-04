@@ -186,6 +186,8 @@ impl ActorRunner {
             let Some(behavior) = self.behaviors.get_mut(&actor) else {
                 // No behavior: nothing to run; close the actor defensively.
                 let _ = self.lifecycle.close(actor, now_ns, "missing behavior");
+                self.behaviors.remove(&actor);
+                self.started.remove(&actor);
                 self.metrics.record_actor_closed();
                 out.closed += 1;
                 return;
@@ -230,6 +232,11 @@ impl ActorRunner {
                 }
                 self.dispatcher.unsubscribe_all(actor);
                 self.dispatcher.clear(actor);
+                // A closed actor can never run again: reclaim its per-actor
+                // state so long soak runs do not retain every behavior and
+                // first-run marker forever.
+                self.behaviors.remove(&actor);
+                self.started.remove(&actor);
                 self.metrics.record_actor_closed();
                 out.closed += 1;
             }
@@ -554,6 +561,10 @@ mod tests {
             runner.behavior_timers_len(),
             0,
             "armed timers cancelled at close"
+        );
+        assert!(
+            !runner.behaviors.contains_key(&actor) && !runner.started.contains(&actor),
+            "closed actor behavior/first-run state reclaimed"
         );
 
         // Later traffic must not queue on the closed actor.

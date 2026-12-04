@@ -267,7 +267,7 @@ fn distributed_soak_short_cycles() {
     assert_eq!(lease_registry.sweep_expired(), vec!["w-b".to_string()]);
     let record = lease_registry.worker("w-b").expect("record retained");
     assert_eq!(record.state, WorkerState::LostContact);
-    assert!(record.lease_invalidated_at_unix_s.is_some());
+    assert!(record.lease_invalidated_at_unix_ms.is_some());
     assert!(matches!(
         lease_registry.admission_verdicts(&["w-b"])[0].1,
         AdmissionVerdict::Frozen { .. }

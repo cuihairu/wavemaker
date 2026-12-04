@@ -252,6 +252,12 @@ impl ProcessSupervisor for NativeProcessLauncher {
         })?;
         let pid = child.id().context_spawn(&spec.executable)?;
 
+        // Clear buffers BEFORE starting the drain tasks: a fast child can
+        // emit output between spawn and drain start, and clearing later
+        // would silently discard those early diagnostics.
+        self.stdout_buf.lock().unwrap().clear();
+        self.stderr_buf.lock().unwrap().clear();
+
         // Drain captured streams concurrently so a chatty child cannot
         // deadlock on full pipes.
         if let Some(out) = child.stdout.take() {
@@ -265,13 +271,14 @@ impl ProcessSupervisor for NativeProcessLauncher {
         self.spec = Some(spec.clone());
         self.started_at = Some(Instant::now());
         self.last_exit = None;
-        self.stdout_buf.lock().unwrap().clear();
-        self.stderr_buf.lock().unwrap().clear();
         tracing::info!(pid, executable = %spec.executable, "process started");
         Ok(pid)
     }
 
     async fn terminate(&mut self, grace: Duration) -> Result<ExitRecord, SupervisorError> {
+        // On non-Unix targets the graceful-wait branch below is cfg'd out.
+        #[cfg(not(unix))]
+        let _ = grace;
         let Some(child) = &mut self.child else {
             return Err(SupervisorError::NotStarted);
         };

@@ -32,6 +32,17 @@ const HOLD_MULTIPLE: f64 = 1.0;
 /// A constant-rate plan has no ramp; show one hour.
 const CONSTANT_HORIZON_SECS: f64 = 3600.0;
 
+fn secs_to_ns(secs: f64) -> Result<u64, String> {
+    if !secs.is_finite() || secs < 0.0 {
+        return Err("cannot build timeline: duration must be finite and non-negative".into());
+    }
+    let ns = secs * 1e9;
+    if !ns.is_finite() || ns >= u64::MAX as f64 {
+        return Err("cannot build timeline: duration is too large".into());
+    }
+    Ok(ns as u64)
+}
+
 #[tauri::command]
 pub fn load_timeline(content: String) -> Result<LoadTimeline, String> {
     let cfg: SpectrumConfig =
@@ -46,18 +57,22 @@ pub fn load_timeline(content: String) -> Result<LoadTimeline, String> {
     let plan = ArrivalPlan::new(
         ramp.from_per_second,
         ramp.to_per_second,
-        (ramp.duration_secs * 1e9) as u64,
+        secs_to_ns(ramp.duration_secs)?,
     )
     .map_err(|e| format!("cannot build timeline: {e}"))?;
     let horizon_secs = if constant {
         CONSTANT_HORIZON_SECS
     } else {
-        ramp.duration_secs * (1.0 + HOLD_MULTIPLE)
+        let horizon = ramp.duration_secs * (1.0 + HOLD_MULTIPLE);
+        if !horizon.is_finite() {
+            return Err("cannot build timeline: duration is too large".into());
+        }
+        horizon
     };
     let points = (0..=SAMPLES)
         .map(|i| {
             let t_secs = horizon_secs * i as f64 / SAMPLES as f64;
-            let t_ns = (t_secs * 1e9) as u64;
+            let t_ns = secs_to_ns(t_secs).unwrap_or(u64::MAX);
             TimelinePoint {
                 t_secs,
                 rate_per_second: plan.rate_at(t_ns),
@@ -119,6 +134,13 @@ mod tests {
             load_timeline("lifetime:\n  distribution: fixed\n  mean_secs: 900\n".into())
                 .unwrap_err();
         assert!(err.contains("no arrival section"));
+    }
+
+    #[test]
+    fn extreme_duration_is_a_named_error() {
+        let yaml = "arrival:\n  ramp:\n    from_per_second: 1\n    to_per_second: 20\n    duration_secs: 1e308\n".into();
+        let err = load_timeline(yaml).unwrap_err();
+        assert!(err.contains("duration is too large"), "{err}");
     }
 
     #[test]

@@ -97,7 +97,7 @@ export default {
     colCreated: 'Created',
   },
   spectrum: {
-    placeholder: 'path to spectrum.yaml',
+    placeholder: 'spectrum.yaml (in app data / spectra)',
     load: 'Load',
     save: 'Save',
     validate: 'Validate',
@@ -188,6 +188,9 @@ export default {
     username: 'Username',
     password: 'Password',
     role: 'Role',
+    roleViewer: 'viewer',
+    roleOperator: 'operator',
+    roleAdmin: 'admin',
     create: 'Create',
     manageDenied: 'User management requires the admin role.',
     noticeCreated: 'created {name} ({role})',

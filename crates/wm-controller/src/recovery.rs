@@ -72,11 +72,12 @@ pub struct PlanAuthority<'a> {
 }
 
 fn last_swell_binding(record: &crate::backend_registry::BackendRecord) -> Option<String> {
+    // The latest transition is authoritative. An unbind records `None` on
+    // purpose; skipping it would resurrect a stale binding during recovery.
     record
         .transitions
-        .iter()
-        .rev()
-        .find_map(|transition| transition.swell_id.clone())
+        .last()
+        .and_then(|transition| transition.swell_id.clone())
 }
 
 impl BackendRegistry {
@@ -196,6 +197,38 @@ mod tests {
         assert!(sync.divergences.is_empty());
         assert_eq!(sync.authoritative_state, BackendState::Running);
         assert_eq!(sync.authoritative_swell_binding.as_deref(), Some("sw-1"));
+    }
+
+    #[test]
+    fn latest_unbind_is_authoritative_during_recovery() {
+        let registry = registry_with_backend_in_running();
+        let generation = registry.backend("kb-conf").expect("record").generation;
+        registry
+            .report_transition(
+                "kb-conf",
+                generation,
+                BackendState::AdmissionStopped,
+                None,
+                "unbound",
+                "",
+            )
+            .expect("unbind");
+        let sync = registry
+            .recovery_handshake(
+                "kb-conf",
+                RecoveryView {
+                    observed_generation: registry.backend("kb-conf").unwrap().generation,
+                    observed_state: BackendState::AdmissionStopped,
+                    swell_binding: None,
+                    plan_digest: Some("plan-digest-7".into()),
+                },
+                PlanAuthority {
+                    plan_digest: Some("plan-digest-7"),
+                },
+            )
+            .expect("known backend");
+        assert_eq!(sync.authoritative_swell_binding, None);
+        assert!(sync.accepted, "a real unbind must not look like divergence");
     }
 
     #[test]

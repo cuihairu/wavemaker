@@ -22,12 +22,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
 
 jobs:
   gate:
     name: Staleness gate (48h)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       should_build: ${{ steps.gate.outputs.should_build }}
     steps:
@@ -54,6 +59,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: gate
+    timeout-minutes: 90
     if: needs.gate.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
@@ -66,7 +72,7 @@ jobs:
           - { os: macos-15, name: macos-aarch64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.85.0
       - uses: Swatinem/rust-cache@v2
         with:
           # Root workspace plus the standalone desktop crate (own lockfile
@@ -151,15 +157,15 @@ jobs:
       - name: Build desktop (Linux, bare binary)
         if: runner.os == 'Linux'
         working-directory: desktop
-        run: pnpm dlx '@tauri-apps/cli@^2' build --no-bundle
+        run: pnpm dlx '@tauri-apps/cli@2.13.0' build --no-bundle
       - name: Build desktop (Windows msi)
         if: runner.os == 'Windows'
         working-directory: desktop
-        run: pnpm dlx '@tauri-apps/cli@^2' build --bundles msi
+        run: pnpm dlx '@tauri-apps/cli@2.13.0' build --bundles msi
       - name: Build desktop (macOS dmg)
         if: runner.os == 'macOS'
         working-directory: desktop
-        run: pnpm dlx '@tauri-apps/cli@^2' build --bundles dmg
+        run: pnpm dlx '@tauri-apps/cli@2.13.0' build --bundles dmg
       - name: Desktop smoke (window appears under xvfb)
         if: runner.os == 'Linux'
         run: |
@@ -285,7 +291,13 @@ jobs:
   publish:
     name: Publish rolling nightly
     needs: [build]
+    # A manual dispatch on an unreviewed branch may build, but must never
+    # replace the rolling nightly release published from main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

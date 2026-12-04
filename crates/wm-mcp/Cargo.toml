@@ -2,6 +2,7 @@
 name = "wm-mcp"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Wavemaker MCP server (stdio): controller REST forwarding and spectrum engine tools for AI agents"

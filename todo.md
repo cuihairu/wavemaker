@@ -196,3 +196,56 @@ Task checklist from the phased implementation plan (Phase 0–6). Keep WM task I
 - [ ] WM-UI-001 [P1] Swells 页重设计——「Waveform Status Band 海况带」方向落地（2026-11-15 用户锁定，契约 docs/design/swells-redesign-contract.md，备选卡 .impeccable/mocks/decision/card-7 为视觉参照）：全局壳（深色基底 OWN-WORLD 变量 ground #0a141c/panel #0f1d28/line #1d3344，海色三阶仅用于海面与波形线，状态色只承载状态语义；52px 顶导航 brand 字标 Wave**maker**、导航项选中态下划线 accent、右侧会话区；src/styles/main.css 由 main.js 引入）+ SeaBand 组件（desktop/web/src/components/SeaBand.vue：全宽 150px 内联 SVG 无图表库，每活动 swell 一层海色三阶循环、最大层沉底、层界淡描边、now 游标+右上 scrub 说明、图例=每层 swell 名+活动数+RPS 诚实「—」、层点击/图例链接下钻、loading 细波微动骨架/empty 平静细波+「No active swells — launch from Spectrum」/error 具名卡+Retry 三态；数据从 /api/v1/status runs 派生，无历史序列 API 就渲染最新构成并如实标注，不做假历史）+ SwellListView 表格扩列（波形线 26×14 按 swell 运行份额画峰形/Swell/State pill 三色 RUNNING ok·DRAINING warn·FAILED crit·中性灰终结态/Runs/RPS now/p99/Errors/Started——后三列 status payload 无数据源以「—」+unwired-note 如实标注绝不伪造；行 tab+enter 与点击下钻，data-test 全保留 vitest 依赖）+ 其余 8 视图同基底换肤对齐（SwellDetailView/StatusView 状态列上共享 pill，其余走全局样式，布局不重排）。验收：vitest **65 绿**（60 既有全数保留 + 新增 stateTone 单测 2 + SeaBand 三态组件测试 3）、pnpm build 绿；真实链路截图 4 张落 desktop/web/docs/redesign/（1440×900 首屏/390 移动/空态平静带/controller 不可达具名错误+Retry——headless Chromium 实拍本机 wm-controller-server 播种 7 runs 经真 REST），README 注明 demo 数据与诚实边界；vite dev 补 /api 代理+VITE_CONTROLLER_URL 空串走相对路径（纯浏览器 dev 面原本不通——controller 无 CORS 头系设计内，Tauri webview 走 Rust 插件不受影响，Tauri 默认绝对地址不变）。commit 链：e47990f docs(契约+mocks+PRODUCT)→998e445 shell→922acca sea band→0cad6e2 表格→919b6be 换肤→2f5760f 测试→accd4e7 dev 代理→56f5851 band 打磨。**视觉条目不闭项（铁律）：待用户装机亲验**——截图只证明三态可渲染与数据诚实，配色密度海面手感由用户真机判定后方可勾选本条。
 - [x] WM-I18N-001 [P1] 桌面 UI 双语化 en / zh-CN（2026-11-16 用户任务单 wavemaker-i18n-devx 反馈二）：vue-i18n@^11 composition（`legacy:false`），`src/i18n/index.js` 检测序 localStorage `wm-locale` → navigator.language（zh* → zh-CN）→ en 兜底，`setLocale()` 持久化并同步 `document.documentElement.lang`；顶导航 EN / 中文 切换（`data-test="lang-en"/"lang-zh"` 新增，既有 data-test 一个不动）；全部用户可见文案过 `t()`（App 壳 / SeaBand / 8 视图 + metrics.js `noteKey`、reports.js `contentKey` 渲染化；句中嵌链接/`<code>` 走 `<i18n-t>` 槽，计数走管道复数）；协议 token 不译（run state、角色、ACTIONS、过滤器值按 payload 原样）；zh 词汇遵循 docs/glossary.md 术语保留英文。保测试策略：en 字典=改前文案逐字 + 测试 setup 锁 `wm-locale=en`，既有断言零改动（api.test 两处字段断言随 noteKey/contentKey 改为双字典取 key 验证）。验收：vitest **75 绿**（65 既有全数保留 + i18n 字典奇偶校验/检测序/插值 10）、`pnpm build` 绿；README/README.zh 双语说明补段；PRODUCT.md 「English-only」改为「Bilingual UI（en/zh-CN）」防审计 ghost。commit 链：589fd0e i18n 基建→cb19bf9 其余视图文案化。
 - [x] WM-DEV-001 [P1] 桌面开发一条命令起全栈 + 诚实错误面（2026-11-16 用户任务单 wavemaker-i18n-devx 反馈一）：`desktop/web/scripts/dev-full.mjs`（零新依赖）spawn cargo `wm-controller-server` → 轮询 `/healthz`（首编 ~10min 宽限）→ 起 vite（注入 `VITE_CONTROLLER_URL=''` 走 `/api` 代理，破纯浏览器 CORS 墙）；健康则复用不重拉；SIGINT/SIGTERM/SIGHUP 处理 + killTree（SIGTERM→1.5s→SIGKILL）+ ppid===1 孤儿看门狗（SIGKILL 杀 wrapper 不可拦截属已知边界，Ctrl-C 前台组为主路径）；`pnpm dev:full` 入 package.json。错误面按面分支（`api.js` 导出 `isTauriShell()`）：dev 浏览器=「Controller 未运行 — `pnpm dev:full` …」；Tauri 壳=「桌面服务未响应 — 重启应用」（sidecar 随壳分发不在本单 scope）。验收：端到端实测 spawn→healthz→代理→播种 runs 渲染（headless DOM 2 swell-rows）；健康时错误卡不出现；证据截图 desktop/web/docs/redesign/error-controller-hint.png（controller 停机真机错误态）+ README/README.zh 桌面开发段。commit 链：9a6454b dev-full 脚本→c17cdc9 分面文案→c7e31ee 代理修复。截图只证文案与三态可达，装机体感归 WM-UI-001 视觉验收。
+
+## 2026-12-04 全项目对抗审查修复清单
+
+来源：`wavemaker-adversarial-review.md`（工作区根目录）。状态随修复进度勾选；报告中的行号以审查时工作树为准。
+
+### P0 / Critical
+
+- [x] WM-AUDIT-001 [P0] 桌面端 `load_spectrum_file` 任意文件读取（spectrum.rs:70）：加登录鉴权、路径白名单/canonicalize、拒绝符号链接越界、稳定错误码；补命令层测试。
+- [x] WM-AUDIT-002 [P0] controller 生产启动未接入持久化/恢复（server.rs:14、persistence.rs:56）：启动时加载快照、运行中原子保存、状态面接入 registry；修复固定临时文件名。
+
+### P1 / High
+
+- [x] WM-AUDIT-010 [P1] `save_spectrum_file` 可覆盖任意文件（spectrum.rs:80）；与 001 共用路径防线。
+- [x] WM-AUDIT-011 [P1] 首次登录 bootstrap 空口令成为 admin 且读改写无锁（authz.rs:312、users.rs:99）：校验用户名/口令强度、加文件锁、唯一临时文件。
+- [x] WM-AUDIT-012 [P1] 口令哈希为 4096 轮裸 SHA-256（authz.rs:218）：换 Argon2id + 每用户随机盐。
+- [x] WM-AUDIT-013 [P1] Tauri CSP 关闭（tauri.conf.json:21）：设置严格 CSP。
+- [x] WM-AUDIT-014 [P1] 控制面无鉴权且允许 `0.0.0.0` 绑定（controller http/control/config）：加 token 鉴权，非 loopback 必须显式开启认证，输入校验。
+- [x] WM-AUDIT-015 [P1] future generation 心跳可永久冻结 worker（controller state.rs:102）：严格相等 + resync 错误 + 测试。
+- [x] WM-AUDIT-016 [P1] replan 后 id 前缀与目标 kind 不一致（controller shard_plan.rs:264）：按目标 kind 重铸 id，修复固化错误行为的测试。
+- [x] WM-AUDIT-017 [P1] worker 心跳遇错即退出且 generation 失效不重注册（worker lib.rs:117）：退避重试 + 重新注册。
+- [x] WM-AUDIT-018 [P1] 断言 `timeout_s` 从未生效（basin assertion_scheduler.rs:295）：provider 调用超时、传输默认超时、响应体上限、超时映射 inconclusive。
+- [x] WM-AUDIT-019 [P1] Start/Stop 共用幂等键（worker backend.rs:34）：按操作种类分别记录。
+- [x] WM-AUDIT-020 [P1] 亚秒 TTL 被 `as_secs()` 截断为 0（controller registry.rs:165）：改 Duration 比较，禁止 interval=0。
+- [x] WM-AUDIT-021 [P1] `report` 的 `stage` 目录穿越（cli runner.rs:738、core testplan.rs:537）：validate 拒绝分隔符/点/空白，写入前 canonicalize 校验。
+- [x] WM-AUDIT-022 [P1] 非法浮点时长 `inf` 导致 panic（cli runner.rs:257、stub.rs:182）：`is_finite()` + `try_from_secs_f64`。
+- [x] WM-AUDIT-023 [P1] framing 超长帧错误后永久卡死（runtime framing.rs:86）：错误前清空缓冲或进入 Poisoned。
+- [x] WM-AUDIT-024 [P1] `SwellStore::evidence_dir` 未校验 swell_id（core store.rs:220）：入口加 `validate_segment`。
+- [x] WM-AUDIT-025 [P1] 非单调时间戳触发 panic（runtime actor.rs:85、session.rs:94）：新增错误变体替代 assert。
+- [x] WM-AUDIT-026 [P1] 命令错误回显泄露路径/用户名枚举（desktop users.rs、spectrum.rs、audit.rs）：稳定错误码 + 日志留细节。
+- [x] WM-AUDIT-027 [P1] 可降级/删除最后一个 admin（desktop users.rs:219）：保留至少一名 admin。
+- [x] WM-AUDIT-028 [P1] Cargo workspace repository 地址错误（Cargo.toml:20）：改为 `cuihairu/wavemaker`。
+- [x] WM-AUDIT-029 [P1] nightly 可被任意分支手动触发覆盖（nightly.yml）：main 分支守卫 + concurrency。
+- [x] WM-AUDIT-030 [P1] docs workflow 全部安装脚本 + Pages/OIDC 权限过宽（docs.yml）：精确 allowBuilds + 权限下沉。
+- [x] WM-AUDIT-031 [P1] README Quickstart 命令不可用（README.md:52 等）：改为 `./target/debug/wm ...`。
+
+### P2 / Medium（批量）
+
+- [x] WM-AUDIT-040 [P2] 控制面/运行时/可观测性输入边界与状态一致性：run_id URL 编码、codec 坏帧保留、batch 条目回收、tcp Interrupted、omission 有界、NaN 判定与浮点校验、max_history=0、临时文件名、状态边、histogram 不匹配可见、UTF-8 切片、URL CRLF、响应体上限、空 span、baseline 反序列化校验、NaN 速率、apply_plan 续跑、恢复握手、drain 缓冲、HTTP 输入校验、evidence_dir 校验。
+- [x] WM-AUDIT-041 [P2] 桌面端/前端稳定性：审计写查询与全量重读、users 文件锁、SpectrumView 异步竞态、双重 decodeURIComponent、非法时间戳、capabilities 空值、日期 locale、envPrefix 收敛。
+- [x] WM-AUDIT-042 [P2] 工程化一致性：workflow 权限/超时、rust-version 消费、MCP/README 命令、tools 文档变量、validate_report.py 依赖声明、文档自相矛盾、README 未完成项、pnpm 版本、LICENSE 占位符。
+
+### P3 / Low（批量）
+
+- [x] WM-AUDIT-050 [P3] 其余低危项：RNG 溢出、HDR significant_figures=0、裸 u64 +1、encode_frame assert、角色表头硬编码、SVG 坐标饱和、workflow 工具版本锁定已修复；serde_yaml 弃用与 i18n 地区映射见 WM-AUDIT-051。
+- [ ] WM-AUDIT-051 [P3/评估保留] `serde_yaml 0.9.34+deprecated` 暂不替换：迁移会改变 YAML 1.1 解析/序列化语义，需要单独回归；`zh-TW`/`zh-HK` 暂仍映射 `zh-CN`：仓库只有简体字典，新增繁体字典属内容扩充而非安全修复。审计查询仍记录审计并全量重读本地小文件，当前可接受。
+
+### 测试质量
+
+- [x] WM-AUDIT-060 修复测试假阳性：shard_plan replan id 固化、registry 手工回拨时间、worker heartbeat shim 不计数、spectrum helper 绕过命令层、前端只测 dev 分支错误。
+
+### 验证
+
+- [ ] WM-AUDIT-070 全量验证：前端 75 测试 + build 通过；Rust（除 wm-supervisor）全量测试 EXIT=0；`cargo clippy --workspace --all-targets -- -D warnings` 通过；`cargo fmt --check` 通过；Tauri Rust lib `--no-run` 编译通过；workflow YAML 校验通过。docs 依赖安装成功但 VitePress build 被本地 safe-delete 批量删除守卫阻断（非项目错误）；wm-supervisor 测试受 Windows 无 `/bin/sh` 限制未运行。提交推送见提交记录。

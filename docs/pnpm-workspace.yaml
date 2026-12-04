@@ -1,0 +1,5 @@
+# pnpm 10 build-script approvals for the docs workspace. Vite/Vitepress
+# need esbuild's postinstall; everything else stays unbuilt by default so
+# a compromised transitive package cannot run arbitrary install scripts.
+onlyBuiltDependencies:
+  - esbuild

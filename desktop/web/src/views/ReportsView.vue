@@ -10,7 +10,7 @@ import { useI18n } from 'vue-i18n'
 import { fetchStatus, compareRuns } from '../api.js'
 import { REPORT_SECTIONS } from '../reports.js'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const runs = ref([])
 const error = ref('')
@@ -34,7 +34,7 @@ onMounted(async () => {
 const pair = computed(() => compareRuns(runs.value, selectedA.value, selectedB.value))
 
 function fmtTime(unix) {
-  return new Date(unix * 1000).toLocaleString()
+  return new Date(unix * 1000).toLocaleString(locale.value)
 }
 </script>
 

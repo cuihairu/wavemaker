@@ -14,13 +14,28 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::authz::{self, Action, Role, Session};
+use crate::authz::{self, Action, AuthzError, Role, Session};
 
-/// Shared authz state: the logged-in session (if any). Credentials are
-/// never kept here — only identity and role.
+/// Shared authz state: the logged-in session (if any) and a lock that
+/// serializes the read-modify-write cycle on `users.json`. Credentials
+/// are never kept here — only identity and role.
 #[derive(Default)]
 pub struct AuthzState {
     session: Mutex<Option<Session>>,
+    users_lock: Mutex<()>,
+}
+
+/// Turn an engine error into a stable code for the webview. Details go
+/// to stderr (server logs), never to the front-end or the audit trail.
+pub(crate) fn authz_error(err: AuthzError) -> String {
+    eprintln!("[authz] internal detail: {err:?}");
+    format!("AUTH_{}", err.code())
+}
+
+/// Turn an internal I/O error into a stable code for the webview.
+pub(crate) fn internal_error(code: &str, err: impl std::fmt::Debug) -> String {
+    eprintln!("[{code}] internal detail: {err:?}");
+    code.to_string()
 }
 
 /// The app's data directory, created lazily — shared by `users.json`
@@ -29,8 +44,8 @@ pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create app data dir: {e}"))?;
+        .map_err(|e| internal_error("APP_DATA_UNAVAILABLE", e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| internal_error("APP_DATA_UNAVAILABLE", e))?;
     Ok(dir)
 }
 
@@ -103,12 +118,22 @@ pub fn login(
     password: String,
 ) -> Result<SessionInfo, String> {
     let path = users_path(&app)?;
-    let mut users = authz::load_users(&path).map_err(|e| format!("cannot load users: {e:?}"))?;
+    let _guard = state.users_lock.lock().unwrap();
+    let mut users = authz::load_users(&path)
+        .map_err(|e| internal_error("USERS_READ_FAILED", e))?;
     let (user, bootstrapped) = authz::authenticate_or_bootstrap(&mut users, &username, &password)
-        .map_err(|e| format!("login_failed: {e:?}"))?;
-    if bootstrapped {
-        // First-run setup: persist the freshly created admin account.
-        authz::save_users(&path, &users).map_err(|e| format!("cannot save users: {e:?}"))?;
+        .map_err(authz_error)?;
+    // Both first-run setup and legacy hash migration write the user file.
+    let mut upgraded = false;
+    if let Some(index) = users.iter().position(|u| u.username == user.username) {
+        if users[index].needs_upgrade() && !bootstrapped {
+            users[index].upgrade_password(&password);
+            upgraded = true;
+        }
+    }
+    if bootstrapped || upgraded {
+        authz::save_users(&path, &users)
+            .map_err(|e| internal_error("USERS_WRITE_FAILED", e))?;
     }
     *state.session.lock().unwrap() = Some(Session {
         username: user.username.clone(),
@@ -163,7 +188,8 @@ pub(crate) fn authorize(
 pub fn list_users(app: AppHandle, state: State<'_, AuthzState>) -> Result<Vec<SessionInfo>, String> {
     authorize(&app, &state, Action::ManageUsers, "list users")?;
     let path = users_path(&app)?;
-    let users = authz::load_users(&path).map_err(|e| format!("cannot load users: {e:?}"))?;
+    let _guard = state.users_lock.lock().unwrap();
+    let users = authz::load_users(&path).map_err(|e| internal_error("USERS_READ_FAILED", e))?;
     Ok(users
         .iter()
         .map(|u| SessionInfo {
@@ -186,10 +212,10 @@ pub fn create_user(
     authorize(&app, &state, Action::ManageUsers, &format!("create user {username}"))?;
     let role = parse_role(&role)?;
     let path = users_path(&app)?;
-    let mut users = authz::load_users(&path).map_err(|e| format!("cannot load users: {e:?}"))?;
-    authz::add_user(&mut users, &username, &password, role)
-        .map_err(|e| format!("create_user_failed: {e:?}"))?;
-    authz::save_users(&path, &users).map_err(|e| format!("cannot save users: {e:?}"))?;
+    let _guard = state.users_lock.lock().unwrap();
+    let mut users = authz::load_users(&path).map_err(|e| internal_error("USERS_READ_FAILED", e))?;
+    authz::add_user(&mut users, &username, &password, role).map_err(authz_error)?;
+    authz::save_users(&path, &users).map_err(|e| internal_error("USERS_WRITE_FAILED", e))?;
     Ok(SessionInfo {
         username,
         role: role.as_str().to_string(),
@@ -205,13 +231,15 @@ pub fn delete_user(app: AppHandle, state: State<'_, AuthzState>, username: Strin
         return Err("cannot delete your own account".to_string());
     }
     let path = users_path(&app)?;
-    let mut users = authz::load_users(&path).map_err(|e| format!("cannot load users: {e:?}"))?;
+    let _guard = state.users_lock.lock().unwrap();
+    let mut users = authz::load_users(&path).map_err(|e| internal_error("USERS_READ_FAILED", e))?;
+    authz::can_remove_admin(&users, &username, None).map_err(authz_error)?;
     let before = users.len();
     users.retain(|u| u.username != username);
     if users.len() == before {
-        return Err(format!("delete_user_failed: UnknownUser({username:?})"));
+        return Err(authz_error(AuthzError::UnknownUser(username)));
     }
-    authz::save_users(&path, &users).map_err(|e| format!("cannot save users: {e:?}"))?;
+    authz::save_users(&path, &users).map_err(|e| internal_error("USERS_WRITE_FAILED", e))?;
     Ok(())
 }
 
@@ -223,16 +251,26 @@ pub fn set_user_role(
     username: String,
     role: String,
 ) -> Result<(), String> {
-    authorize(&app, &state, Action::ManageUsers, &format!("set role of {username} to {role}"))?;
+    let session = authorize(
+        &app,
+        &state,
+        Action::ManageUsers,
+        &format!("set role of {username} to {role}"),
+    )?;
     let role = parse_role(&role)?;
+    if session.username == username && role != Role::Admin {
+        return Err(authz_error(AuthzError::SelfDemotion));
+    }
     let path = users_path(&app)?;
-    let mut users = authz::load_users(&path).map_err(|e| format!("cannot load users: {e:?}"))?;
+    let _guard = state.users_lock.lock().unwrap();
+    let mut users = authz::load_users(&path).map_err(|e| internal_error("USERS_READ_FAILED", e))?;
+    authz::can_remove_admin(&users, &username, Some(role)).map_err(authz_error)?;
     let user = users
         .iter_mut()
         .find(|u| u.username == username)
-        .ok_or_else(|| format!("set_user_role_failed: UnknownUser({username:?})"))?;
+        .ok_or_else(|| authz_error(AuthzError::UnknownUser(username)))?;
     user.role = role;
-    authz::save_users(&path, &users).map_err(|e| format!("cannot save users: {e:?}"))?;
+    authz::save_users(&path, &users).map_err(|e| internal_error("USERS_WRITE_FAILED", e))?;
     Ok(())
 }
 
@@ -241,7 +279,7 @@ fn parse_role(role: &str) -> Result<Role, String> {
         "viewer" => Ok(Role::Viewer),
         "operator" => Ok(Role::Operator),
         "admin" => Ok(Role::Admin),
-        other => Err(format!("unknown role {other:?} (viewer|operator|admin)")),
+        _ => Err("AUTH_INVALID_ROLE".to_string()),
     }
 }
 

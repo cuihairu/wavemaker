@@ -209,7 +209,7 @@ Task checklist from the phased implementation plan (Phase 0–6). Keep WM task I
 ### P1 / High
 
 - [x] WM-AUDIT-010 [P1] `save_spectrum_file` 可覆盖任意文件（spectrum.rs:80）；与 001 共用路径防线。
-- [x] WM-AUDIT-011 [P1] 首次登录 bootstrap 空口令成为 admin 且读改写无锁（authz.rs:312、users.rs:99）：校验用户名/口令强度、加文件锁、唯一临时文件。
+- [x] WM-AUDIT-011 [P1] 首次登录 bootstrap 空口令成为 admin 且读改写无锁（authz.rs:312、users.rs:99）：校验用户名/口令强度、加文件锁、唯一临时文件。跟进（2026-12-04 跨机复核）：强度门使既有测试 `add_user_rejects_duplicate_by_name` 的 3 字符口令 setup 直接 `WeakPassword` 崩（测试未随门更新，desktop/src-tauri 无 CI 门故存活）；e7b6125 改用合规口令并注明 duplicate 检查是拒绝点，desktop/src-tauri 39 绿。
 - [x] WM-AUDIT-012 [P1] 口令哈希为 4096 轮裸 SHA-256（authz.rs:218）：换 Argon2id + 每用户随机盐。
 - [x] WM-AUDIT-013 [P1] Tauri CSP 关闭（tauri.conf.json:21）：设置严格 CSP。
 - [x] WM-AUDIT-014 [P1] 控制面无鉴权且允许 `0.0.0.0` 绑定（controller http/control/config）：加 token 鉴权，非 loopback 必须显式开启认证，输入校验。
@@ -224,7 +224,7 @@ Task checklist from the phased implementation plan (Phase 0–6). Keep WM task I
 - [x] WM-AUDIT-023 [P1] framing 超长帧错误后永久卡死（runtime framing.rs:86）：错误前清空缓冲或进入 Poisoned。
 - [x] WM-AUDIT-024 [P1] `SwellStore::evidence_dir` 未校验 swell_id（core store.rs:220）：入口加 `validate_segment`。
 - [x] WM-AUDIT-025 [P1] 非单调时间戳触发 panic（runtime actor.rs:85、session.rs:94）：新增错误变体替代 assert。
-- [x] WM-AUDIT-026 [P1] 命令错误回显泄露路径/用户名枚举（desktop users.rs、spectrum.rs、audit.rs）：稳定错误码 + 日志留细节。
+- [x] WM-AUDIT-026 [P1] 命令错误回显泄露路径/用户名枚举（desktop users.rs、spectrum.rs、audit.rs）：稳定错误码 + 日志留细节。跟进（2026-12-04 跨机复核）：`display_path` 走 `Path::file_name` 仅识别宿主分隔符——Linux 桌面上 Windows 风格路径整串进审计轨迹（违背本函数「caller-supplied absolute path never becomes a stable audit record」安全声明，测试才是对的）；057cd7d 先归一反斜杠再取 file_name，Windows/POSIX 双例跨平台绿。
 - [x] WM-AUDIT-027 [P1] 可降级/删除最后一个 admin（desktop users.rs:219）：保留至少一名 admin。
 - [x] WM-AUDIT-028 [P1] Cargo workspace repository 地址错误（Cargo.toml:20）：改为 `cuihairu/wavemaker`。
 - [x] WM-AUDIT-029 [P1] nightly 可被任意分支手动触发覆盖（nightly.yml）：main 分支守卫 + concurrency。
@@ -235,7 +235,7 @@ Task checklist from the phased implementation plan (Phase 0–6). Keep WM task I
 
 - [x] WM-AUDIT-040 [P2] 控制面/运行时/可观测性输入边界与状态一致性：run_id URL 编码、codec 坏帧保留、batch 条目回收、tcp Interrupted、omission 有界、NaN 判定与浮点校验、max_history=0、临时文件名、状态边、histogram 不匹配可见、UTF-8 切片、URL CRLF、响应体上限、空 span、baseline 反序列化校验、NaN 速率、apply_plan 续跑、恢复握手、drain 缓冲、HTTP 输入校验、evidence_dir 校验。
 - [x] WM-AUDIT-041 [P2] 桌面端/前端稳定性：审计写查询与全量重读、users 文件锁、SpectrumView 异步竞态、双重 decodeURIComponent、非法时间戳、capabilities 空值、日期 locale、envPrefix 收敛。
-- [x] WM-AUDIT-042 [P2] 工程化一致性：workflow 权限/超时、rust-version 消费、MCP/README 命令、tools 文档变量、validate_report.py 依赖声明、文档自相矛盾、README 未完成项、pnpm 版本、LICENSE 占位符。
+- [x] WM-AUDIT-042 [P2] 工程化一致性：workflow 权限/超时、rust-version 消费、MCP/README 命令、tools 文档变量、validate_report.py 依赖声明、文档自相矛盾、README 未完成项、pnpm 版本、LICENSE 占位符。跟进（2026-12-04 跨机复核）：audit 批落地的 desktop/src-tauri 五文件未过 rustfmt（独立 workspace 不在根 fmt 门内）；a637ca5 纯格式化收口（39 测试不变绿）。缺口具名：无任何 workflow 在 desktop/src-tauri 跑 cargo test/clippy/fmt（根 `--workspace` 不含独立 workspace，nightly 仅 build）——本条测试失败与 fmt 漂移均因此存活，待 CI 窗口补 desktop 测试腿。
 
 ### P3 / Low（批量）
 

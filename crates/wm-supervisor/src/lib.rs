@@ -426,8 +426,21 @@ fn read_proc_usage(pid: u32) -> ResourceUsage {
 mod tests {
     use super::*;
 
+    /// Run `unix_script` through `/bin/sh -c` on Unix and `windows_script`
+    /// through `cmd.exe /D /C` on Windows. Keeps process-spawn tests host-
+    /// independent without inventing a fake process implementation.
+    #[cfg(unix)]
+    fn shell_spec(unix_script: &str, _windows_script: &str) -> ProcessSpec {
+        ProcessSpec::new("/bin/sh", &["-c", unix_script])
+    }
+
+    #[cfg(windows)]
+    fn shell_spec(_unix_script: &str, windows_script: &str) -> ProcessSpec {
+        ProcessSpec::new("cmd.exe", &["/D", "/C", windows_script])
+    }
+
     fn sleep_forever_spec() -> ProcessSpec {
-        ProcessSpec::new("/bin/sh", &["-c", "sleep 30"])
+        shell_spec("sleep 30", "ping -n 31 127.0.0.1 >NUL")
     }
 
     #[tokio::test]
@@ -441,7 +454,13 @@ mod tests {
         ));
 
         let record = sup.terminate(Duration::from_millis(500)).await.unwrap();
-        assert!(record.code == Some(0) || record.signal.is_some());
+        // Unix reaps a SIGTERM'd shell (signal set, no code); Windows uses
+        // TerminateProcess, which reports a nonzero code and no signal.
+        assert!(
+            record.code.is_some() || record.signal.is_some(),
+            "expected a recorded exit status, got {record:?}"
+        );
+        #[cfg(unix)]
         assert!(!record.is_abnormal() || record.signal.is_some());
         assert!(matches!(
             sup.status().await.unwrap(),
@@ -452,9 +471,7 @@ mod tests {
     #[tokio::test]
     async fn exit_code_is_recorded() {
         let mut sup = NativeProcessLauncher::new();
-        sup.start(&ProcessSpec::new("/bin/sh", &["-c", "exit 7"]))
-            .await
-            .unwrap();
+        sup.start(&shell_spec("exit 7", "exit 7")).await.unwrap();
         // give the child a moment to exit
         tokio::time::sleep(Duration::from_millis(100)).await;
         let record = sup.terminate(Duration::from_millis(500)).await.unwrap();
@@ -468,8 +485,8 @@ mod tests {
         sup.start(&sleep_forever_spec()).await.unwrap();
         let record = sup.kill().await.unwrap();
         assert!(
-            record.signal.is_some() || record.code == Some(0),
-            "expected signal or clean reaped exit, got {record:?}"
+            record.signal.is_some() || record.code.is_some(),
+            "expected a recorded termination status, got {record:?}"
         );
     }
 
@@ -479,12 +496,11 @@ mod tests {
         // The output repeats in a loop so the tail has it whenever
         // terminate lands — a single early echo raced the settle delay
         // under full-workspace parallelism and flaked the gate.
-        sup.start(&ProcessSpec::new(
-            "/bin/sh",
-            &[
-                "-c",
-                "while :; do echo boom >&2; echo ran-ok; sleep 0.05; done",
-            ],
+        sup.start(&shell_spec(
+            "while :; do echo boom >&2; echo ran-ok; sleep 0.05; done",
+            // cmd has no `sleep`; ping delays ~1s per reply, plenty of
+            // chances for the tail to hold both lines on Windows.
+            "for /L %i in (1,1,20) do (echo boom 1>&2 & echo ran-ok & ping -n 2 127.0.0.1 >NUL)",
         ))
         .await
         .unwrap();
@@ -529,7 +545,7 @@ mod tests {
     #[tokio::test]
     async fn working_directory_and_env_are_applied() {
         let dir = tempfile::tempdir().unwrap();
-        let mut spec = ProcessSpec::new("/bin/sh", &["-c", "pwd; exit 0"]);
+        let mut spec = shell_spec("pwd; exit 0", "cd & exit 0");
         spec.working_directory = Some(dir.path().to_path_buf());
         spec.environment
             .insert("WM_SWELL_ID".into(), "swell-001".into());
@@ -547,9 +563,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn terminate_escalates_to_kill_when_child_ignores_sigterm() {
-        let spec = ProcessSpec::new(
-            "/bin/sh",
-            &["-c", "trap '' TERM; while :; do sleep 1; done"],
+        let spec = shell_spec(
+            "trap '' TERM; while :; do sleep 1; done",
+            // Unreachable: this test is cfg(unix) only.
+            "rem",
         );
         let mut sup = NativeProcessLauncher::new();
         sup.start(&spec).await.unwrap();
@@ -568,7 +585,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn external_signal_death_is_recorded_as_abnormal() {
-        let spec = ProcessSpec::new("/bin/sh", &["-c", "sleep 30"]);
+        let spec = shell_spec("sleep 30", "ping -n 31 127.0.0.1 >NUL");
         let mut sup = NativeProcessLauncher::new();
         let pid = sup.start(&spec).await.unwrap();
         unsafe {
@@ -591,7 +608,10 @@ mod tests {
     /// blind spot the way it would be with stderr-only capture.
     #[tokio::test]
     async fn stdout_tail_is_captured_for_failure_records() {
-        let spec = ProcessSpec::new("/bin/sh", &["-c", "echo wm-stdout-evidence; exit 7"]);
+        let spec = shell_spec(
+            "echo wm-stdout-evidence; exit 7",
+            "echo wm-stdout-evidence & exit 7",
+        );
         let mut sup = NativeProcessLauncher::new();
         sup.start(&spec).await.unwrap();
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -608,7 +628,7 @@ mod tests {
     /// evidence of how the process ended.
     #[tokio::test]
     async fn stop_after_natural_exit_is_refused_but_state_reports_exited() {
-        let spec = ProcessSpec::new("/bin/sh", &["-c", "exit 5"]);
+        let spec = shell_spec("exit 5", "exit 5");
         let mut sup = NativeProcessLauncher::new();
         sup.start(&spec).await.unwrap();
         let mut first = None;

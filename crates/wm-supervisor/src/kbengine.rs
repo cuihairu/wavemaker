@@ -113,6 +113,22 @@ mod tests {
     use crate::{NativeProcessLauncher, ProcessState, ProcessSupervisor};
     use std::time::Duration;
 
+    /// The two spawn tests below only need a child that echoes env vars or
+    /// exits with a code. Use the host's own shell instead of hard-coding
+    /// `/bin/sh`; returns the `(executable, args)` pair for `BotsProcessSpec`.
+    #[cfg(unix)]
+    fn shell_argv(unix_script: &str, _windows_script: &str) -> (String, Vec<String>) {
+        ("/bin/sh".into(), vec!["-c".into(), unix_script.into()])
+    }
+
+    #[cfg(windows)]
+    fn shell_argv(_unix_script: &str, windows_script: &str) -> (String, Vec<String>) {
+        (
+            "cmd.exe".into(),
+            vec!["/D".into(), "/C".into(), windows_script.into()],
+        )
+    }
+
     #[test]
     fn env_names_match_the_python_bridge_contract() {
         // engine-adapters/kbengine/bridge/bootstrap.py BootstrapConfig.ENV_*:
@@ -161,11 +177,13 @@ mod tests {
     /// a real spawn echoes the variables back through captured stdout.
     #[tokio::test]
     async fn startup_injects_bridge_env_into_the_child() {
-        let mut spec = BotsProcessSpec::new("/bin/sh", "unix:/tmp/wm-e2e.sock");
-        spec.bots_args = vec![
-            "-c".into(),
-            "echo \"$WAVEMAKER_BRIDGE_IPC|$WAVEMAKER_SWELL_ID|$WAVEMAKER_BACKEND_ID\"".into(),
-        ];
+        // cmd expands %VAR%; ^| escapes the pipe inside an echo argument.
+        let (exe, args) = shell_argv(
+            "echo \"$WAVEMAKER_BRIDGE_IPC|$WAVEMAKER_SWELL_ID|$WAVEMAKER_BACKEND_ID\"",
+            "echo %WAVEMAKER_BRIDGE_IPC%^|%WAVEMAKER_SWELL_ID%^|%WAVEMAKER_BACKEND_ID%",
+        );
+        let mut spec = BotsProcessSpec::new(exe, "unix:/tmp/wm-e2e.sock");
+        spec.bots_args = args;
         spec.swell_id = "sw-42".into();
         spec.backend_id = "be-7".into();
 
@@ -194,8 +212,12 @@ mod tests {
     /// stderr tail (plan §7.3: unexpected exits keep evidence).
     #[tokio::test]
     async fn early_death_is_recorded_with_stderr_tail() {
-        let mut spec = BotsProcessSpec::new("/bin/sh", "unix:/tmp/wm-early.sock");
-        spec.bots_args = vec!["-c".into(), "echo config-missing >&2; exit 3".into()];
+        let (exe, args) = shell_argv(
+            "echo config-missing >&2; exit 3",
+            "echo config-missing 1>&2 & exit 3",
+        );
+        let mut spec = BotsProcessSpec::new(exe, "unix:/tmp/wm-early.sock");
+        spec.bots_args = args;
         let mut sup = NativeProcessLauncher::new();
         sup.start(&spec.to_process_spec()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(150)).await;

@@ -248,4 +248,4 @@ Task checklist from the phased implementation plan (Phase 0–6). Keep WM task I
 
 ### 验证
 
-- [x] WM-AUDIT-070 全量验证：前端 75 测试 + build 通过；Rust（除 wm-supervisor）全量测试 EXIT=0；`cargo clippy --workspace --all-targets -- -D warnings` 通过；`cargo fmt --check` 通过；Tauri Rust lib `--no-run` 编译通过；workflow YAML 校验通过。docs 依赖安装成功但 VitePress build 被本地 safe-delete 批量删除守卫阻断（非项目错误）；wm-supervisor 测试受 Windows 无 `/bin/sh` 限制未运行。修复提交 `c93c23d` 已推送 origin/main。
+- [x] WM-AUDIT-070 全量验证：前端 75 测试 + build 通过；Rust 全量测试（含 wm-supervisor）EXIT=0；`cargo clippy --workspace --all-targets -- -D warnings` 通过；`cargo fmt --check` 通过；Tauri Rust lib `--no-run` 编译通过；workflow YAML 校验通过。docs 依赖安装成功但 VitePress build 被本地 safe-delete 批量删除守卫阻断（非项目错误）。wm-supervisor 测试已改为跨平台 shell helper，Windows 下 15/15 通过；修复提交 `c93c23d` 与本项已推送 origin/main。

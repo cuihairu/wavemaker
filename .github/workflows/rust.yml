@@ -45,3 +45,43 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # desktop/src-tauri is a standalone crate carved out of the root
+      # workspace on purpose, so the root `cargo test --workspace` /
+      # clippy / fmt runs above never touch it. That isolation kept the
+      # core gate fast, but it also meant the desktop crate had no CI
+      # gate at all — fmt drift and a test broken by an unrelated policy
+      # change both survived there unnoticed (see WM-AUDIT-042 follow-up).
+      # This job runs the same three gates against the standalone crate.
+      # Its dependency chain is wm-core + wm-runtime only (no protobuf
+      # codegen), so no protoc install is needed here.
+      - name: Install Tauri system deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Format
+        working-directory: desktop/src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: desktop/src-tauri
+        run: cargo test

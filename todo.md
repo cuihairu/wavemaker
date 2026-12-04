@@ -237,6 +237,8 @@ Task checklist from the phased implementation plan (Phase 0–6). Keep WM task I
 - [x] WM-AUDIT-041 [P2] 桌面端/前端稳定性：审计写查询与全量重读、users 文件锁、SpectrumView 异步竞态、双重 decodeURIComponent、非法时间戳、capabilities 空值、日期 locale、envPrefix 收敛。
 - [x] WM-AUDIT-042 [P2] 工程化一致性：workflow 权限/超时、rust-version 消费、MCP/README 命令、tools 文档变量、validate_report.py 依赖声明、文档自相矛盾、README 未完成项、pnpm 版本、LICENSE 占位符。跟进（2026-12-04 跨机复核）：audit 批落地的 desktop/src-tauri 五文件未过 rustfmt（独立 workspace 不在根 fmt 门内）；a637ca5 纯格式化收口（39 测试不变绿）。缺口具名：无任何 workflow 在 desktop/src-tauri 跑 cargo test/clippy/fmt（根 `--workspace` 不含独立 workspace，nightly 仅 build）——本条测试失败与 fmt 漂移均因此存活，待 CI 窗口补 desktop 测试腿。
 
+- [ ] DESKTOP-CI-001 [P1] desktop/src-tauri 独立 workspace 接入 push/PR CI 的 test/clippy/fmt 门（WM-AUDIT-042 跟进具名缺口：根 `--workspace` 不含独立 workspace、nightly 仅 build，故 011 测试失效与 042 fmt 漂移在该 crate 存活）：`.github/workflows/rust.yml` 新增 desktop job（fmt --check / clippy --all-targets -D warnings / cargo test，系统依赖同 nightly Linux 腿，无需 protoc——依赖链仅 wm-core+wm-runtime）。验收：本地三门全绿（fmt exit 0、clippy exit 0、cargo test 39 passed）；workflow YAML 解析通过；push 后 GitHub Actions desktop job 实跑绿。
+
 ### P3 / Low（批量）
 
 - [x] WM-AUDIT-050 [P3] 其余低危项：RNG 溢出、HDR significant_figures=0、裸 u64 +1、encode_frame assert、角色表头硬编码、SVG 坐标饱和、workflow 工具版本锁定已修复；serde_yaml 弃用与 i18n 地区映射见 WM-AUDIT-051。

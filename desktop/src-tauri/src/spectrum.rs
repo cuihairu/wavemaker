@@ -159,8 +159,13 @@ pub fn save_spectrum_file(
 
 /// Only the file name is kept in the audit trail; a caller-supplied
 /// absolute path never becomes a stable audit record.
+///
+/// Backslashes are normalized first so a Windows-style path is stripped
+/// on every host OS, not just on Windows: `Path::file_name` only knows the
+/// native separator, so a Linux desktop would otherwise record the whole
+/// `C:\Users\...` string as a single component.
 fn display_path(path: &str) -> String {
-    Path::new(path)
+    Path::new(&path.replace('\\', "/"))
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "<invalid>".to_string())

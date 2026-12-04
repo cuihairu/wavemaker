@@ -95,13 +95,34 @@ pub struct MatrixEntry {
 /// the Rust decision and the UI's matrix table.
 pub fn permission_matrix() -> Vec<MatrixEntry> {
     vec![
-        MatrixEntry { action: Action::View, minimum_role: None },
-        MatrixEntry { action: Action::StartSwell, minimum_role: Some(Role::Operator) },
-        MatrixEntry { action: Action::StopSwell, minimum_role: Some(Role::Operator) },
-        MatrixEntry { action: Action::CleanUpBots, minimum_role: Some(Role::Operator) },
-        MatrixEntry { action: Action::ApplyPlan, minimum_role: Some(Role::Operator) },
-        MatrixEntry { action: Action::EditConfig, minimum_role: Some(Role::Admin) },
-        MatrixEntry { action: Action::ManageUsers, minimum_role: Some(Role::Admin) },
+        MatrixEntry {
+            action: Action::View,
+            minimum_role: None,
+        },
+        MatrixEntry {
+            action: Action::StartSwell,
+            minimum_role: Some(Role::Operator),
+        },
+        MatrixEntry {
+            action: Action::StopSwell,
+            minimum_role: Some(Role::Operator),
+        },
+        MatrixEntry {
+            action: Action::CleanUpBots,
+            minimum_role: Some(Role::Operator),
+        },
+        MatrixEntry {
+            action: Action::ApplyPlan,
+            minimum_role: Some(Role::Operator),
+        },
+        MatrixEntry {
+            action: Action::EditConfig,
+            minimum_role: Some(Role::Admin),
+        },
+        MatrixEntry {
+            action: Action::ManageUsers,
+            minimum_role: Some(Role::Admin),
+        },
     ]
 }
 
@@ -119,9 +140,15 @@ pub fn minimum_role(action: Action) -> Option<Role> {
 /// defaults to allowed); a matrix entry with no minimum role is open to
 /// every role (viewing).
 pub fn allowed(role: Role, action: Action) -> bool {
-    match permission_matrix().iter().find(|entry| entry.action == action) {
+    match permission_matrix()
+        .iter()
+        .find(|entry| entry.action == action)
+    {
         None => false,
-        Some(entry) => entry.minimum_role.map(|minimum| role >= minimum).unwrap_or(true),
+        Some(entry) => entry
+            .minimum_role
+            .map(|minimum| role >= minimum)
+            .unwrap_or(true),
     }
 }
 
@@ -159,7 +186,11 @@ pub struct Session {
 /// than defaulting to allowed.
 pub fn gate(session: Option<&Session>, action: Action) -> Result<(), PermissionDenied> {
     let minimum = minimum_role(action).unwrap_or(Role::Admin);
-    let denied = |role: Role| PermissionDenied { role, action, minimum_role: minimum };
+    let denied = |role: Role| PermissionDenied {
+        role,
+        action,
+        minimum_role: minimum,
+    };
     match session {
         Some(session) if allowed(session.role, action) => Ok(()),
         Some(session) => Err(denied(session.role)),
@@ -242,7 +273,9 @@ impl UserRecord {
     /// so existing installations are not locked out by an upgrade.
     pub fn verify(&self, password: &str) -> bool {
         if let Ok(parsed) = PasswordHash::new(&self.password_hash) {
-            return Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok();
+            return Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok();
         }
         constant_time_eq(&legacy_hash(password, &self.salt), &self.password_hash)
     }
@@ -320,7 +353,8 @@ pub fn load_users(path: &Path) -> Result<Vec<UserRecord>, AuthzError> {
 pub fn save_users(path: &Path, users: &[UserRecord]) -> Result<(), AuthzError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    let text = serde_json::to_string_pretty(users).map_err(|e| AuthzError::UsersFile(e.to_string()))?;
+    let text =
+        serde_json::to_string_pretty(users).map_err(|e| AuthzError::UsersFile(e.to_string()))?;
     // Unique temp name: concurrent saves cannot tear each other's file,
     // and a pre-existing symlink at a fixed name cannot be followed.
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -347,7 +381,12 @@ pub fn validate_credentials(username: &str, password: &str) -> Result<(), AuthzE
 }
 
 /// Add a user to the store. Duplicate usernames are rejected by name.
-pub fn add_user(users: &mut Vec<UserRecord>, username: &str, password: &str, role: Role) -> Result<(), AuthzError> {
+pub fn add_user(
+    users: &mut Vec<UserRecord>,
+    username: &str,
+    password: &str,
+    role: Role,
+) -> Result<(), AuthzError> {
     validate_credentials(username, password)?;
     if users.iter().any(|u| u.username == username) {
         return Err(AuthzError::AlreadyExists(username.to_string()));
@@ -357,8 +396,15 @@ pub fn add_user(users: &mut Vec<UserRecord>, username: &str, password: &str, rol
 }
 
 /// Guard the "at least one admin" invariant shared by delete/demote.
-pub fn can_remove_admin(users: &[UserRecord], username: &str, new_role: Option<Role>) -> Result<(), AuthzError> {
-    let user = users.iter().find(|u| u.username == username).ok_or(AuthzError::UnknownUser(username.to_string()))?;
+pub fn can_remove_admin(
+    users: &[UserRecord],
+    username: &str,
+    new_role: Option<Role>,
+) -> Result<(), AuthzError> {
+    let user = users
+        .iter()
+        .find(|u| u.username == username)
+        .ok_or(AuthzError::UnknownUser(username.to_string()))?;
     let demoting_admin = user.role == Role::Admin && new_role != Some(Role::Admin);
     if !demoting_admin {
         return Ok(());
@@ -373,7 +419,11 @@ pub fn can_remove_admin(users: &[UserRecord], username: &str, new_role: Option<R
 /// Authenticate against the store: unknown user and wrong password are
 /// both named errors; no user enumeration difference is promised
 /// (the local file is readable by the operator anyway).
-pub fn authenticate(users: &[UserRecord], username: &str, password: &str) -> Result<UserRecord, AuthzError> {
+pub fn authenticate(
+    users: &[UserRecord],
+    username: &str,
+    password: &str,
+) -> Result<UserRecord, AuthzError> {
     let user = users
         .iter()
         .find(|u| u.username == username)
@@ -432,13 +482,19 @@ mod tests {
             Action::ApplyPlan,
         ] {
             assert!(!allowed(Role::Viewer, action), "{action} must deny viewer");
-            assert!(allowed(Role::Operator, action), "{action} must allow operator");
+            assert!(
+                allowed(Role::Operator, action),
+                "{action} must allow operator"
+            );
             assert!(allowed(Role::Admin, action), "{action} must allow admin");
         }
         // EditConfig and ManageUsers: admin only.
         for action in [Action::EditConfig, Action::ManageUsers] {
             assert!(!allowed(Role::Viewer, action), "{action} must deny viewer");
-            assert!(!allowed(Role::Operator, action), "{action} must deny operator");
+            assert!(
+                !allowed(Role::Operator, action),
+                "{action} must deny operator"
+            );
             assert!(allowed(Role::Admin, action), "{action} must allow admin");
         }
     }
@@ -446,11 +502,17 @@ mod tests {
     /// `gate` with a session mirrors `allowed`.
     #[test]
     fn gate_allows_and_denies_with_a_session() {
-        let session = Session { username: "op".into(), role: Role::Operator };
+        let session = Session {
+            username: "op".into(),
+            role: Role::Operator,
+        };
         assert!(gate(Some(&session), Action::StartSwell).is_ok());
         let err = gate(Some(&session), Action::EditConfig).unwrap_err();
         assert_eq!(err.minimum_role, Role::Admin);
-        assert_eq!(err.reason(), "forbidden: role operator may not edit_config (requires admin)");
+        assert_eq!(
+            err.reason(),
+            "forbidden: role operator may not edit_config (requires admin)"
+        );
     }
 
     /// No session: everything is denied with a named reason, never
@@ -531,7 +593,10 @@ mod tests {
             authenticate(&users, "nobody", "x").unwrap_err(),
             AuthzError::UnknownUser("nobody".into())
         );
-        assert_eq!(authenticate(&users, "ada", "wrong").unwrap_err(), AuthzError::BadPassword);
+        assert_eq!(
+            authenticate(&users, "ada", "wrong").unwrap_err(),
+            AuthzError::BadPassword
+        );
         let ok = authenticate(&users, "ada", "right").unwrap();
         assert_eq!(ok.username, "ada");
         assert_eq!(ok.role, Role::Admin);
@@ -543,7 +608,8 @@ mod tests {
     #[test]
     fn first_login_on_empty_store_creates_admin() {
         let mut users = Vec::new();
-        let (user, bootstrapped) = authenticate_or_bootstrap(&mut users, "ada", "long-enough").unwrap();
+        let (user, bootstrapped) =
+            authenticate_or_bootstrap(&mut users, "ada", "long-enough").unwrap();
         assert!(bootstrapped);
         assert_eq!(user.role, Role::Admin);
         assert_eq!(users.len(), 1);

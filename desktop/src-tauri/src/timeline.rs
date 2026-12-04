@@ -52,8 +52,7 @@ pub fn load_timeline(content: String) -> Result<LoadTimeline, String> {
         .ok_or("cannot build timeline: spectrum has no arrival section")?
         .ramp;
     // Mirrors ArrivalPlan's own constant rule (duration 0 or equal rates).
-    let constant =
-        ramp.duration_secs <= 0.0 || ramp.from_per_second == ramp.to_per_second;
+    let constant = ramp.duration_secs <= 0.0 || ramp.from_per_second == ramp.to_per_second;
     let plan = ArrivalPlan::new(
         ramp.from_per_second,
         ramp.to_per_second,
@@ -130,9 +129,8 @@ mod tests {
 
     #[test]
     fn missing_arrival_is_a_named_error() {
-        let err =
-            load_timeline("lifetime:\n  distribution: fixed\n  mean_secs: 900\n".into())
-                .unwrap_err();
+        let err = load_timeline("lifetime:\n  distribution: fixed\n  mean_secs: 900\n".into())
+            .unwrap_err();
         assert!(err.contains("no arrival section"));
     }
 
@@ -152,6 +150,8 @@ mod tests {
     #[test]
     fn invalid_rates_do_not_panic() {
         let yaml = "arrival:\n  ramp:\n    from_per_second: -1\n    to_per_second: 20\n    duration_secs: 600\n".into();
-        assert!(load_timeline(yaml).unwrap_err().contains("cannot build timeline"));
+        assert!(load_timeline(yaml)
+            .unwrap_err()
+            .contains("cannot build timeline"));
     }
 }

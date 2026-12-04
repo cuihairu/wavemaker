@@ -102,7 +102,12 @@ pub fn permission_matrix() -> Vec<MatrixRow> {
 /// Who is currently logged in, or null.
 #[tauri::command]
 pub fn current_session(state: State<'_, AuthzState>) -> Option<SessionInfo> {
-    state.session.lock().unwrap().as_ref().map(SessionInfo::from_session)
+    state
+        .session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(SessionInfo::from_session)
 }
 
 /// Log in against `users.json`. Unknown user and wrong password are
@@ -119,10 +124,9 @@ pub fn login(
 ) -> Result<SessionInfo, String> {
     let path = users_path(&app)?;
     let _guard = state.users_lock.lock().unwrap();
-    let mut users = authz::load_users(&path)
-        .map_err(|e| internal_error("USERS_READ_FAILED", e))?;
-    let (user, bootstrapped) = authz::authenticate_or_bootstrap(&mut users, &username, &password)
-        .map_err(authz_error)?;
+    let mut users = authz::load_users(&path).map_err(|e| internal_error("USERS_READ_FAILED", e))?;
+    let (user, bootstrapped) =
+        authz::authenticate_or_bootstrap(&mut users, &username, &password).map_err(authz_error)?;
     // Both first-run setup and legacy hash migration write the user file.
     let mut upgraded = false;
     if let Some(index) = users.iter().position(|u| u.username == user.username) {
@@ -132,8 +136,7 @@ pub fn login(
         }
     }
     if bootstrapped || upgraded {
-        authz::save_users(&path, &users)
-            .map_err(|e| internal_error("USERS_WRITE_FAILED", e))?;
+        authz::save_users(&path, &users).map_err(|e| internal_error("USERS_WRITE_FAILED", e))?;
     }
     *state.session.lock().unwrap() = Some(Session {
         username: user.username.clone(),
@@ -185,7 +188,10 @@ pub(crate) fn authorize(
 /// List registered users (identity and role only — never hashes).
 /// Admin-only via the matrix (`manage_users`).
 #[tauri::command]
-pub fn list_users(app: AppHandle, state: State<'_, AuthzState>) -> Result<Vec<SessionInfo>, String> {
+pub fn list_users(
+    app: AppHandle,
+    state: State<'_, AuthzState>,
+) -> Result<Vec<SessionInfo>, String> {
     authorize(&app, &state, Action::ManageUsers, "list users")?;
     let path = users_path(&app)?;
     let _guard = state.users_lock.lock().unwrap();
@@ -209,7 +215,12 @@ pub fn create_user(
     password: String,
     role: String,
 ) -> Result<SessionInfo, String> {
-    authorize(&app, &state, Action::ManageUsers, &format!("create user {username}"))?;
+    authorize(
+        &app,
+        &state,
+        Action::ManageUsers,
+        &format!("create user {username}"),
+    )?;
     let role = parse_role(&role)?;
     let path = users_path(&app)?;
     let _guard = state.users_lock.lock().unwrap();
@@ -225,8 +236,17 @@ pub fn create_user(
 /// Delete a user (admin-only). Deleting your own account is refused —
 /// that would lock the last admin out.
 #[tauri::command]
-pub fn delete_user(app: AppHandle, state: State<'_, AuthzState>, username: String) -> Result<(), String> {
-    let session = authorize(&app, &state, Action::ManageUsers, &format!("delete user {username}"))?;
+pub fn delete_user(
+    app: AppHandle,
+    state: State<'_, AuthzState>,
+    username: String,
+) -> Result<(), String> {
+    let session = authorize(
+        &app,
+        &state,
+        Action::ManageUsers,
+        &format!("delete user {username}"),
+    )?;
     if session.username == username {
         return Err("cannot delete your own account".to_string());
     }

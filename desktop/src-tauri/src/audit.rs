@@ -93,8 +93,8 @@ pub fn load_entries(path: &Path) -> Result<Vec<AuditEntry>, AuditError> {
         if line.trim().is_empty() {
             continue;
         }
-        let entry = serde_json::from_str(line)
-            .map_err(|_| AuditError::Corrupt { line: idx + 1 })?;
+        let entry =
+            serde_json::from_str(line).map_err(|_| AuditError::Corrupt { line: idx + 1 })?;
         entries.push(entry);
     }
     Ok(entries)
@@ -130,7 +130,10 @@ pub struct AuditFilter {
 }
 
 /// Query the trail: filter, keep sequence order. Pure and testable.
-pub fn filter_entries(entries: &[AuditEntry], filter: &AuditFilter) -> Result<Vec<AuditEntry>, AuditError> {
+pub fn filter_entries(
+    entries: &[AuditEntry],
+    filter: &AuditFilter,
+) -> Result<Vec<AuditEntry>, AuditError> {
     let action = match &filter.action {
         None => None,
         Some(text) => Some(parse_action(text).ok_or_else(|| AuditError::BadFilter(text.clone()))?),
@@ -142,12 +145,25 @@ pub fn filter_entries(entries: &[AuditEntry], filter: &AuditFilter) -> Result<Ve
     let matched = entries
         .iter()
         .filter(|entry| {
-            filter.username.as_deref().map(|u| entry.username.as_deref() == Some(u)).unwrap_or(true)
+            filter
+                .username
+                .as_deref()
+                .map(|u| entry.username.as_deref() == Some(u))
+                .unwrap_or(true)
                 && action.map(|a| entry.action == a).unwrap_or(true)
                 && outcome.map(|o| entry.outcome == o).unwrap_or(true)
-                && filter.from_ms.map(|from| entry.timestamp_ms >= from).unwrap_or(true)
-                && filter.to_ms.map(|to| entry.timestamp_ms <= to).unwrap_or(true)
-                && filter.since_seq.map(|since| entry.seq > since).unwrap_or(true)
+                && filter
+                    .from_ms
+                    .map(|from| entry.timestamp_ms >= from)
+                    .unwrap_or(true)
+                && filter
+                    .to_ms
+                    .map(|to| entry.timestamp_ms <= to)
+                    .unwrap_or(true)
+                && filter
+                    .since_seq
+                    .map(|since| entry.seq > since)
+                    .unwrap_or(true)
         })
         .cloned()
         .collect();
@@ -164,18 +180,22 @@ pub fn record(
     username: Option<String>,
     detail: &str,
 ) -> Result<(), String> {
-    let _guard = AUDIT_LOCK.lock().map_err(|_| "AUDIT_LOCK_FAILED".to_string())?;
-    let entries = load_entries(path).map_err(|e| crate::users::internal_error("AUDIT_READ_FAILED", e))?;
-    let seq = entries
-        .last()
-        .map(|e| e.seq.saturating_add(1))
-        .unwrap_or(1);
+    let _guard = AUDIT_LOCK
+        .lock()
+        .map_err(|_| "AUDIT_LOCK_FAILED".to_string())?;
+    let entries =
+        load_entries(path).map_err(|e| crate::users::internal_error("AUDIT_READ_FAILED", e))?;
+    let seq = entries.last().map(|e| e.seq.saturating_add(1)).unwrap_or(1);
     let entry = AuditEntry {
         seq,
         timestamp_ms: now_ms(),
         username,
         action,
-        outcome: if allowed { AuditOutcome::Allowed } else { AuditOutcome::Denied },
+        outcome: if allowed {
+            AuditOutcome::Allowed
+        } else {
+            AuditOutcome::Denied
+        },
         detail: detail.to_string(),
     };
     append_entry(path, &entry).map_err(|e| crate::users::internal_error("AUDIT_WRITE_FAILED", e))
@@ -243,7 +263,8 @@ pub fn query_audit(
     authorize(&app, &state, Action::View, "query audit log")?;
     let filter = filter.unwrap_or_default();
     let path = app_data_dir(&app)?.join("audit.jsonl");
-    let entries = load_entries(&path).map_err(|e| crate::users::internal_error("AUDIT_READ_FAILED", e))?;
+    let entries =
+        load_entries(&path).map_err(|e| crate::users::internal_error("AUDIT_READ_FAILED", e))?;
     let matched = filter_entries(&entries, &filter)
         .map_err(|e| crate::users::internal_error("AUDIT_BAD_FILTER", e))?;
     Ok(matched.iter().map(AuditRow::from).collect())
@@ -254,13 +275,23 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn entry(seq: u64, username: Option<&str>, action: Action, allowed: bool, ts: u64) -> AuditEntry {
+    fn entry(
+        seq: u64,
+        username: Option<&str>,
+        action: Action,
+        allowed: bool,
+        ts: u64,
+    ) -> AuditEntry {
         AuditEntry {
             seq,
             timestamp_ms: ts,
             username: username.map(String::from),
             action,
-            outcome: if allowed { AuditOutcome::Allowed } else { AuditOutcome::Denied },
+            outcome: if allowed {
+                AuditOutcome::Allowed
+            } else {
+                AuditOutcome::Denied
+            },
             detail: format!("entry {seq}"),
         }
     }
@@ -273,14 +304,24 @@ mod tests {
         let path = dir.path().join("audit.jsonl");
         append_entry(&path, &entry(1, Some("ada"), Action::EditConfig, true, 100)).unwrap();
         let before = std::fs::read(&path).unwrap();
-        append_entry(&path, &entry(2, Some("ada"), Action::ManageUsers, true, 200)).unwrap();
+        append_entry(
+            &path,
+            &entry(2, Some("ada"), Action::ManageUsers, true, 200),
+        )
+        .unwrap();
         let after = std::fs::read(&path).unwrap();
         assert!(after.len() > before.len());
         assert_eq!(&after[..before.len()], &before[..]);
         let loaded = load_entries(&path).unwrap();
         assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0], entry(1, Some("ada"), Action::EditConfig, true, 100));
-        assert_eq!(loaded[1], entry(2, Some("ada"), Action::ManageUsers, true, 200));
+        assert_eq!(
+            loaded[0],
+            entry(1, Some("ada"), Action::EditConfig, true, 100)
+        );
+        assert_eq!(
+            loaded[1],
+            entry(2, Some("ada"), Action::ManageUsers, true, 200)
+        );
     }
 
     /// Recording assigns strictly increasing sequence numbers — a trail
@@ -311,7 +352,8 @@ mod tests {
     fn corrupt_line_is_a_named_error() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("audit.jsonl");
-        let good = serde_json::to_string(&entry(1, Some("ada"), Action::EditConfig, true, 100)).unwrap();
+        let good =
+            serde_json::to_string(&entry(1, Some("ada"), Action::EditConfig, true, 100)).unwrap();
         std::fs::write(&path, format!("{good}\n{{ not json\n")).unwrap();
         let err = load_entries(&path).unwrap_err();
         assert_eq!(err, AuditError::Corrupt { line: 2 });
@@ -326,13 +368,22 @@ mod tests {
         ];
         let by_user = filter_entries(
             &entries,
-            &AuditFilter { username: Some("ada".into()), ..Default::default() },
+            &AuditFilter {
+                username: Some("ada".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
-        assert_eq!(by_user.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(
+            by_user.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
         let by_action = filter_entries(
             &entries,
-            &AuditFilter { action: Some("manage_users".into()), ..Default::default() },
+            &AuditFilter {
+                action: Some("manage_users".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(by_action.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
@@ -348,19 +399,29 @@ mod tests {
         ];
         let denied = filter_entries(
             &entries,
-            &AuditFilter { outcome: Some("denied".into()), ..Default::default() },
+            &AuditFilter {
+                outcome: Some("denied".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(denied.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2]);
         let window = filter_entries(
             &entries,
-            &AuditFilter { from_ms: Some(200), to_ms: Some(300), ..Default::default() },
+            &AuditFilter {
+                from_ms: Some(200),
+                to_ms: Some(300),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(window.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
         let since = filter_entries(
             &entries,
-            &AuditFilter { since_seq: Some(2), ..Default::default() },
+            &AuditFilter {
+                since_seq: Some(2),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(since.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4]);
@@ -389,7 +450,10 @@ mod tests {
         assert_eq!(
             filter_entries(
                 &entries,
-                &AuditFilter { action: Some("reboot".into()), ..Default::default() },
+                &AuditFilter {
+                    action: Some("reboot".into()),
+                    ..Default::default()
+                },
             )
             .unwrap_err(),
             AuditError::BadFilter("reboot".into())

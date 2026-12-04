@@ -74,7 +74,8 @@ pub fn validate_spectrum(content: String) -> ValidationReport {
 /// reach users.json, audit.jsonl or any other file in the app data dir.
 fn spectrum_root(app: &AppHandle) -> Result<PathBuf, String> {
     let root = users::app_data_dir(app)?.join("spectra");
-    std::fs::create_dir_all(&root).map_err(|e| users::internal_error("SPECTRUM_ROOT_UNAVAILABLE", e))?;
+    std::fs::create_dir_all(&root)
+        .map_err(|e| users::internal_error("SPECTRUM_ROOT_UNAVAILABLE", e))?;
     Ok(root)
 }
 
@@ -105,7 +106,9 @@ pub(crate) fn resolve_spectrum_path(root: &Path, supplied: &str) -> Result<PathB
             other => normalized.push(other.as_os_str()),
         }
     }
-    let root_canon = root.canonicalize().map_err(|e| users::internal_error("SPECTRUM_ROOT_UNAVAILABLE", e))?;
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| users::internal_error("SPECTRUM_ROOT_UNAVAILABLE", e))?;
     let mut probe = normalized.as_path();
     let mut missing = Vec::new();
     while !probe.exists() {
@@ -134,10 +137,14 @@ pub fn load_spectrum_file(
     state: State<'_, AuthzState>,
     path: String,
 ) -> Result<String, String> {
-    crate::users::authorize(&app, &state, Action::View, &format!("load spectrum {}", display_path(&path)))?;
+    crate::users::authorize(
+        &app,
+        &state,
+        Action::View,
+        &format!("load spectrum {}", display_path(&path)),
+    )?;
     let resolved = resolve_spectrum_path(&spectrum_root(&app)?, &path)?;
-    std::fs::read_to_string(&resolved)
-        .map_err(|e| users::internal_error("SPECTRUM_READ_FAILED", e))
+    std::fs::read_to_string(&resolved).map_err(|e| users::internal_error("SPECTRUM_READ_FAILED", e))
 }
 
 /// Saving a spectrum is `edit_config` in the ADR-009 matrix — admin
@@ -152,7 +159,12 @@ pub fn save_spectrum_file(
     path: String,
     content: String,
 ) -> Result<(), String> {
-    crate::users::authorize(&app, &state, Action::EditConfig, &format!("save spectrum {}", display_path(&path)))?;
+    crate::users::authorize(
+        &app,
+        &state,
+        Action::EditConfig,
+        &format!("save spectrum {}", display_path(&path)),
+    )?;
     let resolved = resolve_spectrum_path(&spectrum_root(&app)?, &path)?;
     write_spectrum_file(&resolved, &content)
 }
@@ -202,12 +214,12 @@ mod tests {
 
     #[test]
     fn missing_arrival_maps_to_error_issue() {
-        let report = validate_spectrum("lifetime:\n  distribution: fixed\n  mean_secs: 900\n".into());
+        let report =
+            validate_spectrum("lifetime:\n  distribution: fixed\n  mean_secs: 900\n".into());
         assert!(!report.ok);
-        assert!(report
-            .issues
-            .iter()
-            .any(|i| i.severity == "error" && i.code == "E_ARRIVAL_MISSING" && i.field == "arrival"));
+        assert!(report.issues.iter().any(|i| i.severity == "error"
+            && i.code == "E_ARRIVAL_MISSING"
+            && i.field == "arrival"));
     }
 
     #[test]
@@ -222,10 +234,7 @@ mod tests {
     fn empty_document_reports_missing_fields() {
         let report = validate_spectrum(String::new());
         assert!(!report.ok);
-        assert!(report
-            .issues
-            .iter()
-            .any(|i| i.code == "E_ARRIVAL_MISSING"));
+        assert!(report.issues.iter().any(|i| i.code == "E_ARRIVAL_MISSING"));
     }
 
     #[test]
@@ -244,7 +253,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("spectra");
         std::fs::create_dir_all(&root).unwrap();
-        for escape in ["../users.json", "../../etc/passwd", "sub/../../outside.yaml"] {
+        for escape in [
+            "../users.json",
+            "../../etc/passwd",
+            "sub/../../outside.yaml",
+        ] {
             assert_eq!(
                 resolve_spectrum_path(&root, escape).unwrap_err(),
                 "SPECTRUM_INVALID_PATH"
